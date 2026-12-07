@@ -1,0 +1,27 @@
+# Funcoes do codigo gerado que derrubam o cl 16 do XDK (fatal error C1001) com /O2.
+# Formato: nome[:g|off]  (g = desliga so a otimizacao global; off = desliga toda a otimizacao)
+# Achadas em 2026-11-30 compilando os 71 arquivos (Xbox360\probe_compile_gen.ps1 -All).
+# Padrao comum: switch de tabela de salto do ARM com goto para rotulos no meio da funcao.
+f_001d5d88
+f_0010d158
+f_00179aec
+f_0018cf54
+f_0010d10c
+f_001d58d0
+f_0018cf4c
+f_00179a24
+f_001d5cb4
+f_0018cf44
+f_001d5c3c
+f_0018cf3c
+f_0018cf34
+f_0018cf2c
+f_0018cf24
+f_0018cf1c
+f_0018cf14
+f_0018cf0c
+f_0018cf04
+f_0018cefc
+# Tempo de compilacao: as duas maiores funcoes do jogo (27.834 e 23.065 linhas de C) passaram de 20 min no /O2.
+f_00546de4
+f_005423a4

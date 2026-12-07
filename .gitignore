@@ -1,0 +1,37 @@
+# Game data, keys and anything built from them: never commit.
+GameData/
+Generated/
+Builds/
+Reference/
+Backups/
+Logs/
+Tests/
+Documentation/
+3DS-AES-Keys/
+*.3ds
+*.cci
+*.cia
+*.cxi
+*.app
+*.romfs
+*.bcfnt
+*.xex
+*.exe
+*.pdb
+*.obj
+*.lib
+*.log
+*.bmp
+*.wav
+*.mp4
+shadercache/
+save/
+nsmb2_roteiro*.txt
+aes_keys.txt
+seeddb.bin
+# downloaded or prepared by the scripts
+Tools/upstream/
+Tools/recomp/*
+!Tools/recomp/ice_functions.txt
+__pycache__/
+*.pyc
