@@ -16,7 +16,7 @@
 #include "kernel/kernel.h"
 #include "video/internal.h"
 
-#define NSMB2_VERSION "nsmb2-x360 runtime 0.3.9 (2026-12-07, saida da Caca as Moedas: devolucao velha da GPU, teste 16)"
+#define NSMB2_VERSION "nsmb2-x360 runtime 0.4.1 (2026-12-07, fila GX paralela, teste 18)"
 
 namespace watchdog {
 void start();

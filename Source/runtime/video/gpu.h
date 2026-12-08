@@ -57,8 +57,8 @@ bool display_transfer(uint32_t in, uint32_t out, uint32_t in_w, uint32_t in_h, u
                       uint32_t flags);
 // o framebuffer de tela `addr` mostra uma imagem da GPU? (id da imagem e linha inicial)
 bool lcd_source(uint32_t addr, uint32_t stride, uint32_t *id, uint32_t *row0);
-// thread do D3D: a textura (IDirect3DTexture9*) da imagem `id` e o tamanho dela
-void *lcd_texture(uint32_t id, uint32_t *w, uint32_t *h);
+// thread do D3D: a textura (IDirect3DTexture9*) da imagem `id` e o tamanho dela no 3DS; `k` = escala da textura
+void *lcd_texture(uint32_t id, uint32_t *w, uint32_t *h, uint32_t *k = 0);
 // a tela em ARGB, girada (capturas do PC); espera
 void read_lcd(uint32_t id, uint32_t row0, int width, uint32_t *out);
 

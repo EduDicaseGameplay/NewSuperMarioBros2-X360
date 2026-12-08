@@ -17,8 +17,9 @@ void vram_written(uint32_t addr, uint32_t size);
 // se nada mudou) e o carimbo atual em `now`; false se a faixa nao e da VRAM
 bool vram_changes(uint32_t paddr, uint32_t size, uint32_t seen, uint32_t *now, uint32_t *lo, uint32_t *hi);
 
-// comandos GX do gsp::Gpu (enderecos virtuais ou fisicos)
-void run_command_list(uint32_t addr, uint32_t size);
+// comandos GX do gsp::Gpu (enderecos virtuais ou fisicos). Teste 18: `copy`, se dado, e a copia do primeiro trecho
+// da lista feita no envio (a fila GX paralela le a lista depois que o jogo ja seguiu); os saltos leem a memoria
+void run_command_list(uint32_t addr, uint32_t size, const uint8_t *copy = 0);
 void display_transfer(uint32_t in, uint32_t out, uint32_t in_dims, uint32_t out_dims, uint32_t flags);
 void texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line, uint32_t flags);
 
@@ -30,6 +31,9 @@ void read_lcd(uint32_t addr, uint32_t stride, uint32_t format, int width, uint32
 struct Timing {
     int64_t commands, raster, transfer, vertices, vertex_count, lists, setup, shade, draws;
     int64_t gpu_vertices;  // vertices sombreados na GPU (Etapa 5)
+    // Teste 18: palavras escritas nos registradores (todas, das LUTs de iluminacao, das constantes do vertex shader)
+    int64_t words, lut_words, float_words;
+    int64_t record;  // gravacao do desenho no lote (add_shaded: estado, indices, constantes)
 };
 Timing take_timing();
 

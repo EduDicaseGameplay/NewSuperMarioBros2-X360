@@ -21,6 +21,7 @@
 #include "../video/gpu.h"
 #include <xaudio2.h>
 #include <d3dx9.h>
+#include <math.h>
 
 namespace frontend {
 namespace {
@@ -361,9 +362,13 @@ void quad(int screen, float x, float y, float w, float h, float alpha, bool line
     float k[4] = {1, 1, 1, alpha};
     if (src_now[screen].on) {
         // imagem da GPU girada como o LCD: coluna X da tela = linha row0 + X da imagem; linha Y = pixel 239 - Y
-        uint32_t tw = 0, th = 0;
-        IDirect3DTexture9 *t = (IDirect3DTexture9 *)pica::gpu::lcd_texture(src_now[screen].id, &tw, &th);
+        uint32_t tw = 0, th = 0, tk = 1;
+        IDirect3DTexture9 *t = (IDirect3DTexture9 *)pica::gpu::lcd_texture(src_now[screen].id, &tw, &th, &tk);
         if (!t) return;
+        // Teste 17: com a resolucao interna, pixel por pixel (sem filtro) so quando a tela fica num multiplo inteiro
+        // da textura (escala 2 no lado a lado, 3 no integrado); senao filtro linear
+        float ratio = w / (float(src_now[screen].width) * float(tk));
+        if (!(ratio >= 1.0f && fabsf(ratio - floorf(ratio + 0.5f)) < 0.01f)) linear = true;
         float u0 = 240.0f / float(tw), r0 = float(src_now[screen].row0) / float(th);
         float r1 = float(src_now[screen].row0 + src_now[screen].width) / float(th);
         Vtx v[4] = {{x0, y0, u0, r0}, {x1, y0, u0, r1}, {x0, y1, 0, r0}, {x1, y1, 0, r1}};

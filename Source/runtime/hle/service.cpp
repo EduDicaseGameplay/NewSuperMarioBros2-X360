@@ -72,13 +72,20 @@ const Settings &settings() {
                 if (key == "language") s.language = value;
                 else if (key == "volume") s.volume = clampv(value, 0, 100);
                 else if (key == "renderer") s.renderer = value ? 1 : 0;
+                else if (key == "escala") s.scale = clampv(value, 1, 3);
+                else if (key == "gpu_paralela") s.parallel = value ? 1 : 0;
             }
         }
 #if !defined(_XBOX)
         const char *r = getenv("NSMB2_RENDERER");
         if (r) s.renderer = strcmp(r, "soft") == 0 ? 0 : 1;
+        const char *k = getenv("NSMB2_SCALE");
+        if (k) s.scale = clampv(atoi(k), 1, 3);
+        const char *par = getenv("NSMB2_GPU_PARALLEL");
+        if (par) s.parallel = atoi(par) ? 1 : 0;
 #endif
-        LOG("opcoes: idioma %d, volume %d, desenho %s", s.language, s.volume, s.renderer ? "GPU" : "software");
+        LOG("opcoes: idioma %d, volume %d, desenho %s, escala %d, gpu_paralela %d", s.language, s.volume,
+            s.renderer ? "GPU" : "software", s.scale, s.parallel);
     }
     return s;
 }

@@ -82,7 +82,9 @@ struct Settings {
     int language;  // 9 = portugues
     int volume;    // 0-100
     int renderer;  // 1 = GPU (padrao), 0 = software
-    Settings() : language(9), volume(80), renderer(1) {}
+    int scale;     // Teste 17: resolucao interna das telas na GPU (1 = a do 3DS, 2 = 800x480, 3 = 1200x720)
+    int parallel;  // Teste 18: fila GX numa thread propria, junto do codigo do jogo (1, padrao) ou dentro da chamada (0)
+    Settings() : language(9), volume(80), renderer(1), scale(2), parallel(1) {}
 };
 const Settings &settings();
 

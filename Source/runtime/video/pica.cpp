@@ -589,6 +589,7 @@ void draw(bool indexed) {
         }
     }
     uint32_t offset = regs[VERTEX_OFFSET];
+    diag::set("pica: desenho (indices)", n);  // Teste 18: marcas finas para o perfil do console
 #define INDEX_AT(i) (indexed ? (wide ? load16(indices + 2 * (i)) : indices[i]) : offset + (i))
     if (gpu::active() && !assembler.ready && !assembler.list_count && !gpu::skipping()) {
         // GPU: cada vertice unico uma vez (faixas), triangulos por indices, recorte so nos que cruzam a borda
@@ -596,18 +597,40 @@ void draw(bool indexed) {
         static std::vector<uint32_t> unique, tris, map_index;
         static std::vector<Vertex> full;
         static std::vector<gpu::MeshVertex> mesh;
-        unique.clear();
-        map_index.resize(n);
-        for (uint32_t i = 0; i < n; i++) {
-            uint32_t index = INDEX_AT(i);
-            if (index >= slot.size()) slot.resize(index + 1, -1);
-            if (slot[index] < 0) {
-                slot[index] = int32_t(unique.size());
-                unique.push_back(index);
+        // Teste 18: lacos com ponteiro, um por formato de indice (antes: push_back e o formato decidido a cada
+        // indice; ~9% da thread GX no mapa). Desenho sem indices: os vertices ja sao unicos e em ordem
+        unique.resize(n ? n : 1);
+        map_index.resize(n ? n : 1);
+        uint32_t *uq = &unique[0], *mi = &map_index[0];
+        size_t u = 0;
+        if (!indexed) {
+            for (uint32_t i = 0; i < n; i++) uq[i] = offset + i, mi[i] = i;
+            u = n;
+        } else {
+            uint32_t top = 0;
+            if (wide)
+                for (uint32_t i = 0; i < n; i++) top = std::max(top, load16(indices + 2 * i));
+            else
+                for (uint32_t i = 0; i < n; i++) top = std::max(top, uint32_t(indices[i]));
+            if (top >= slot.size()) slot.resize(top + 1, -1);
+            int32_t *sl = &slot[0];
+            if (wide) {
+                for (uint32_t i = 0; i < n; i++) {
+                    uint32_t index = load16(indices + 2 * i);
+                    int32_t at = sl[index];
+                    if (at < 0) at = sl[index] = int32_t(u), uq[u++] = index;
+                    mi[i] = uint32_t(at);
+                }
+            } else {
+                for (uint32_t i = 0; i < n; i++) {
+                    uint32_t index = indices[i];
+                    int32_t at = sl[index];
+                    if (at < 0) at = sl[index] = int32_t(u), uq[u++] = index;
+                    mi[i] = uint32_t(at);
+                }
             }
-            map_index[i] = uint32_t(slot[index]);
         }
-        size_t u = unique.size();
+        unique.resize(u);
         uint32_t topology = (regs[PRIMITIVE_CONFIG] >> 8) & 3;
         bool strip = topology == 1 || topology == 2;
         // Etapa 5: com programa achatado e sem sobra de lista, o vertex shader roda na GPU
@@ -631,24 +654,37 @@ void draw(bool indexed) {
             if (job.inputs) program = gpu::gpu_program(current_flat, l);
         }
         if (program) {
-            tris.clear();
+            diag::set("pica: desenho (triangulos)", n);
+            // Teste 18: lista de triangulos vai direto dos indices remapeados; tira e leque preenchidos por ponteiro
+            const uint32_t *tri = mi;
+            uint32_t ntri = n / 3;
             if (strip) {
-                uint32_t buf[2] = {0, 0};
-                int next = 0;
-                bool ready = false;
-                for (uint32_t i = 0; i < n; i++) {
-                    uint32_t v = map_index[i];
-                    if (ready) tris.push_back(buf[0]), tris.push_back(buf[1]), tris.push_back(v);
-                    buf[next] = v;
-                    ready |= next == 1;
-                    next = topology == 1 ? 1 - next : 1;
+                ntri = n >= 3 ? n - 2 : 0;
+                tris.resize(ntri ? size_t(ntri) * 3 : 1);
+                uint32_t *t = &tris[0];
+                if (ntri) {
+                    uint32_t b0 = mi[0], b1 = mi[1];
+                    if (topology == 1) {  // tira: alterna o vertice trocado
+                        for (uint32_t i = 2; i < n; i++) {
+                            uint32_t v = mi[i];
+                            t[0] = b0, t[1] = b1, t[2] = v, t += 3;
+                            if (i & 1) b1 = v;
+                            else b0 = v;
+                        }
+                    } else {  // leque: o primeiro fica
+                        for (uint32_t i = 2; i < n; i++) {
+                            uint32_t v = mi[i];
+                            t[0] = b0, t[1] = b1, t[2] = v, t += 3;
+                            b1 = v;
+                        }
+                    }
                 }
-            } else {
-                for (uint32_t i = 0; i < n; i++) tris.push_back(map_index[i]);
+                tri = &tris[0];
             }
+            diag::set("pica: desenho (gravacao)", n);
             uint64_t t_s = os::now_ns();
-            float *dst = tris.empty() ? nullptr
-                                      : gpu::add_shaded(program, job.inputs, uint32_t(u), &tris[0], uint32_t(tris.size() / 3), fixed);
+            float *dst = !ntri ? nullptr : gpu::add_shaded(program, job.inputs, uint32_t(u), tri, ntri, fixed);
+            timing.record += int64_t(os::now_ns() - t_s);
             if (dst) {  // Teste 13: decodificacao adiada para o fim da lista (run_deferred_raw)
                 DeferredRaw dr;
                 dr.loader = loader, dr.inputs = job.inputs;
@@ -661,7 +697,8 @@ void draw(bool indexed) {
             }
             timing.shade += int64_t(os::now_ns() - t_s);
             timing.gpu_vertices += u;
-            for (size_t k = 0; k < u; k++) slot[unique[k]] = -1;
+            if (indexed)
+                for (size_t k = 0; k < u; k++) slot[uq[k]] = -1;
         } else {
         full.resize(u), mesh.resize(u);
         MeshJob job;
@@ -671,7 +708,8 @@ void draw(bool indexed) {
         if (u >= 64) os::pool_run(pool(), mesh_lane, &job);
         else mesh_lane(0, 1, &job);
         timing.shade += int64_t(os::now_ns() - t_s);
-        for (size_t k = 0; k < u; k++) slot[unique[k]] = -1;
+        if (indexed)
+            for (size_t k = 0; k < u; k++) slot[unique[k]] = -1;
         // montagem por indices, com a mesma regra do Assembler (tiras alternam o vertice trocado)
         tris.clear();
         if (strip) {
@@ -739,6 +777,7 @@ void draw(bool indexed) {
     timing.vertices += int64_t(os::now_ns() - t0);
     timing.vertex_count += n;
     end_draw();
+    diag::set("pica: comandos");
 }
 
 // modo imediato: atributos escritos um a um pelos registradores de atributo fixo
@@ -824,18 +863,78 @@ int write(uint32_t id, uint32_t value, uint32_t mask) {
     return -1;
 }
 
+// Teste 18: registradores que fazem algo alem de guardar o valor (desenho, saltos, envio de constantes, codigo e
+// tabelas). Os outros so guardam: vao direto, sem passar pelo switch do write() (~2 milhoes de palavras/s no mapa)
+struct SpecialRegs {
+    uint8_t on[REG_COUNT];
+    void mark(uint32_t first, uint32_t count) {
+        for (uint32_t i = 0; i < count; i++) on[first + i] = 1;
+    }
+    SpecialRegs() {
+        memset(on, 0, sizeof(on));
+        mark(DRAW_ARRAYS, 1), mark(DRAW_INDEXED, 1), mark(FIXED_ATTR_INDEX, 1), mark(FIXED_ATTR_DATA, 3);
+        mark(PRIMITIVE_CONFIG, 1), mark(PRIMITIVE_RESTART, 1), mark(CMDBUF_JUMP0, 1), mark(CMDBUF_JUMP1, 1);
+        mark(VS_FLOAT_INDEX, 1), mark(VS_INT, 4), mark(VS_BOOL, 1);
+        mark(VS_FLOAT_DATA, 8), mark(VS_CODE_DATA, 8), mark(LIGHTING_LUT_DATA, 8), mark(FOG_LUT_DATA, 8);
+        mark(VS_SWIZZLE_DATA, 8);
+    }
+};
+const SpecialRegs g_special;
+
 uint32_t byte_mask(uint32_t nibble) {
     return (nibble & 1 ? 0xFFu : 0) | (nibble & 2 ? 0xFF00u : 0) | (nibble & 4 ? 0xFF0000u : 0) |
            (nibble & 8 ? 0xFF000000u : 0);
 }
 
-void process_command_list(uint32_t addr, uint32_t size) {
-    for (int lists = 0; lists < 4096; lists++) {
-        if (!mem::is_committed(mem::page_down(addr))) {
-            LOG("pica: lista de comandos em %08x nao mapeada", addr);
-            return;
+// Teste 18: rajada de palavras no mesmo registrador de dados (LUT de iluminacao, constantes do vertex shader), com a
+// mascara inteira: laco proprio, sem passar pelo write() a cada palavra. O jogo reenvia as LUTs a cada modelo (no mapa,
+// milhoes de palavras por segundo). Devolve false se a rajada nao e destes registradores (vai pelo caminho comum)
+bool data_burst(uint32_t id, bool consecutive, uint32_t value, const uint8_t *w, uint32_t count) {
+    uint32_t base;
+    if (id >= LIGHTING_LUT_DATA && id < LIGHTING_LUT_DATA + 8) base = LIGHTING_LUT_DATA;
+    else if (id >= VS_FLOAT_DATA && id < VS_FLOAT_DATA + 8) base = VS_FLOAT_DATA;
+    else return false;
+    // um registrador de dados aceita qualquer um dos 8 apelidos: escrita consecutiva dentro deles e a mesma rajada
+    if (consecutive && id + count >= base + 8) return false;
+    if (base == LIGHTING_LUT_DATA) {
+        uint32_t at = regs[LIGHTING_LUT_INDEX], v = value;
+        for (uint32_t i = 0;; i++) {
+            uint32_t table = (at >> 8) & 0x1F;
+            if (table < 24 && lighting_lut[table][at & 0xFF] != v)
+                lighting_lut[table][at & 0xFF] = v, lighting_lut_version++, lut_dirty_tables |= 1u << table;
+            at = (at & ~0xFFu) | ((at + 1) & 0xFF);
+            if (i == count) break;
+            v = le32(w + 4 * i);
         }
-        const uint8_t *p = mem::ptr(addr), *end = p + (size / 4) * 4;
+        regs[LIGHTING_LUT_INDEX] = at;
+        regs[consecutive ? id + count : id] = v;
+        timing.lut_words += 1 + count;
+    } else {
+        uint32_t v = value;
+        for (uint32_t i = 0;; i++) {
+            write_float_uniform(v);
+            if (i == count) break;
+            v = le32(w + 4 * i);
+        }
+        regs[consecutive ? id + count : id] = v;
+        timing.float_words += 1 + count;
+    }
+    return true;
+}
+
+void process_command_list(uint32_t addr, uint32_t size, const uint8_t *copy) {
+    for (int lists = 0; lists < 4096; lists++) {
+        const uint8_t *p;
+        if (copy) {
+            p = copy, copy = nullptr;  // so o primeiro trecho foi copiado
+        } else {
+            if (!mem::is_committed(mem::page_down(addr))) {
+                LOG("pica: lista de comandos em %08x nao mapeada", addr);
+                return;
+            }
+            p = mem::ptr(addr);
+        }
+        const uint8_t *end = p + (size / 4) * 4;
         int jump = -1;
         while (p + 8 <= end && jump < 0) {
             uint32_t value = le32(p), header = le32(p + 4);
@@ -843,10 +942,19 @@ void process_command_list(uint32_t addr, uint32_t size) {
             uint32_t id = header & 0xFFFF, mask = byte_mask((header >> 16) & 0xF);
             uint32_t extra = (header >> 20) & 0x7FF;
             bool consecutive = (header >> 31) != 0;
-            jump = write(id, value, mask);
-            for (uint32_t i = 0; i < extra && p + 4 * i < end && jump < 0; i++) {
-                if (consecutive) id++;
-                jump = write(id, le32(p + 4 * i), mask);
+            timing.words += 1 + extra;
+            uint32_t avail = uint32_t((end - p) / 4), burst = extra < avail ? extra : avail;
+            if (mask == 0xFFFFFFFFu && data_burst(id, consecutive, value, p, burst)) {
+                // a palavra do cabecalho e as extras foram tratadas juntas
+            } else {
+                if (id < REG_COUNT && !g_special.on[id]) regs[id] = (regs[id] & ~mask) | (value & mask);
+                else jump = write(id, value, mask);
+                for (uint32_t i = 0; i < extra && p + 4 * i < end && jump < 0; i++) {
+                    if (consecutive) id++;
+                    uint32_t v = le32(p + 4 * i);
+                    if (id < REG_COUNT && !g_special.on[id]) regs[id] = (regs[id] & ~mask) | (v & mask);
+                    else jump = write(id, v, mask);
+                }
             }
             p += 4 * (extra + (extra & 1));
         }
@@ -869,15 +977,17 @@ void run_lanes(void (*fn)(int, int, void *), void *arg) { os::pool_run(pool(), f
 
 void add_transfer_time(int64_t ns) { timing.transfer += ns; }
 
-void run_command_list(uint32_t addr, uint32_t size) {
+void run_command_list(uint32_t addr, uint32_t size, const uint8_t *copy) {
     uint64_t t0 = os::now_ns();
+    diag::set("pica: comandos");
 #if !defined(_XBOX)
     // NSMB2_SLOW_LIST_MS: simula no PC uma GPU lenta como a do console por software (teste de travamentos)
     static const int slow = getenv("NSMB2_SLOW_LIST_MS") ? atoi(getenv("NSMB2_SLOW_LIST_MS")) : 0;
     if (slow > 0) os::sleep_ms(uint32_t(slow));
 #endif
-    process_command_list(addr, size);
+    process_command_list(addr, size, copy);
     uint64_t t1 = os::now_ns();
+    diag::set("pica: fim da lista");
     flush_draws();  // a GPU acaba a lista quando tudo nela foi desenhado
     uint64_t t2 = os::now_ns();
     timing.commands += int64_t(t1 - t0);

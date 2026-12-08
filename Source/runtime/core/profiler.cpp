@@ -17,7 +17,7 @@ namespace profiler {
 
 namespace {
 const uint32_t FN_SLOTS = 4096;
-const int MAX_GUEST = 64, MAX_HOST = 64, WHERE_SLOTS = 8;
+const int MAX_GUEST = 64, MAX_HOST = 64, WHERE_SLOTS = 12;  // Teste 18: 12 (marcas finas do desenho)
 
 struct FnCount {
     uint32_t addr, n;
@@ -120,7 +120,7 @@ void report(double seconds, uint32_t calls) {
                                                            strcmp(ws[0].second, "inicio") == 0))
             continue;
         line.clear();
-        for (size_t i = 0; i < ws.size() && i < 4; i++) {
+        for (size_t i = 0; i < ws.size() && i < 8; i++) {
             _snprintf(b, sizeof(b), " | %s %.0f%%", ws[i].second, pct(ws[i].first));
             b[sizeof(b) - 1] = 0;
             line += b;

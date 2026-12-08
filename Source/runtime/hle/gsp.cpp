@@ -15,6 +15,8 @@
 #include "../video/pica.h"
 #include "../audio/dsp_hle.h"
 
+#include <deque>
+
 namespace hle {
 namespace {
 
@@ -52,9 +54,25 @@ struct Gsp : Service {
     uint32_t frames_rendered, vblanks;
     uint32_t vblanks_merged;  // VBlanks juntados a um ainda pendente na fila
     uint64_t fps_since;
+    // Teste 18: fila GX paralela. Os comandos vao para uma thread do host propria, na ordem, e a SVC volta na hora,
+    // como a GPU real (o jogo segue montando o quadro seguinte e espera a interrupcao). Antes a lista rodava dentro
+    // da chamada: no mapa o jogo ficava ~70% do tempo parado nela, e o codigo do jogo (~24%) somava em serie
+    struct GxItem {
+        uint32_t c[8];
+        std::vector<uint8_t> list;  // copia do primeiro trecho da lista (STR-22: lista lida depois do jogo seguir)
+    };
+    bool parallel;
+    os::Mutex q_lock;
+    std::deque<GxItem> q;
+    bool q_busy;                 // a thread GX esta com um comando (com q_lock)
+    os::Event q_wake, q_done;    // tem trabalho / terminou um comando
+    std::vector<std::vector<uint8_t> > spare_lists;  // buffers reaproveitados (com q_lock)
+    uint32_t gx_queued, gx_inline, gx_waits;           // relatorio: na fila, na hora, envios que esperaram a fila
+    uint64_t gx_wait_ns;
 
     Gsp() : Service("gsp::Gpu"), threads(0), vblank_started(false), command_lists(0), frames_rendered(0), vblanks(0),
-            vblanks_merged(0), fps_since(0) {
+            vblanks_merged(0), fps_since(0), parallel(false), q_busy(false), gx_queued(0), gx_inline(0), gx_waits(0),
+            gx_wait_ns(0) {
         shared = std::make_shared<kernel::SharedMemory>();
         shared->size = SHARED_SIZE;
         shared->name = "GSP";
@@ -132,6 +150,15 @@ struct Gsp : Service {
             (long long)(t.lists / seconds));
         LOG("vertices: %.0f desenhos/s, preparo %.0f ms/s, sombreamento paralelo %.0f ms/s, %lld/s sombreados na GPU",
             t.draws / seconds, t.setup / 1e6 / seconds, t.shade / 1e6 / seconds, (long long)(t.gpu_vertices / seconds));
+        LOG("registradores: %lld palavras/s (LUTs de iluminacao %lld, constantes do vertex shader %lld), gravacao dos "
+            "desenhos %.0f ms/s",
+            (long long)(t.words / seconds), (long long)(t.lut_words / seconds), (long long)(t.float_words / seconds),
+            t.record / 1e6 / seconds);
+        if (parallel) {
+            LOG("fila GX paralela: %.0f comandos/s na fila, %.0f na hora; %u envios esperaram a fila (%.1f ms)",
+                gx_queued / seconds, gx_inline / seconds, gx_waits, gx_wait_ns / 1e6);
+            gx_queued = gx_inline = gx_waits = 0, gx_wait_ns = 0;
+        }
         frames_rendered = 0;
         kernel::report_bursts(seconds);
         report_ipc(seconds);
@@ -199,7 +226,161 @@ struct Gsp : Service {
     // atual do escalonador (nenhum outro codigo do jogo roda), mas os timers (audio, VBlank, entrada) mantem o ritmo
     static const int PICA_HW_THREAD = 4;  // nucleo 2, com os timers (4) e o audio (5), que quase so dormem
 
+    // ---- Teste 18: fila GX paralela ----
+
+    static void gx_main(void *arg) { ((Gsp *)arg)->gx_loop(); }
+
+    void start_gx_thread() {
+        parallel = hle::settings().parallel != 0 && pica::gpu::active();
+        LOG("gsp: fila GX %s", parallel ? "paralela (thread propria, como a GPU do 3DS)" : "dentro da chamada do jogo");
+        if (parallel) os::start_thread(gx_main, this, 256 * 1024, PICA_HW_THREAD, 0, "gpu GX");
+    }
+
+    // thread GX: um comando por vez, na ordem do jogo. A lista roda sem nenhuma trava; os outros comandos e as
+    // interrupcoes com a trava do kernel, como antes (o VBlank e os servicos veem o mesmo estado)
+    void gx_loop() {
+        for (;;) {
+            GxItem it;
+            {
+                os::Lock ql(q_lock);
+                while (q.empty()) {
+                    q_busy = false;
+                    q_done.set();
+                    ql.unlock();
+                    diag::set("gx: esperando comando");
+                    q_wake.wait(0xFFFFFFFFu);
+                    ql.lock();
+                }
+                q_busy = true;
+                std::swap(it.list, q.front().list);
+                memcpy(it.c, q.front().c, sizeof(it.c));
+                q.pop_front();
+            }
+            gx_lock.lock();
+            if ((it.c[0] & 0xFF) == 0x01) {
+                pica::run_command_list(it.c[1], it.c[2], it.list.empty() ? nullptr : &it.list[0]);
+                gx_lock.unlock();
+                diag::set("gx: esperando a trava do kernel");
+                os::Lock lk(kernel::k().lock);
+                raise(P3D);
+            } else {
+                diag::set("gx: esperando a trava do kernel");
+                os::Lock lk(kernel::k().lock);
+                gx_work(it.c);
+                lk.unlock();
+                gx_lock.unlock();
+            }
+            {
+                os::Lock ql(q_lock);
+                it.list.clear();
+                if (it.list.capacity() && spare_lists.size() < 8) {
+                    spare_lists.push_back(std::vector<uint8_t>());
+                    std::swap(spare_lists.back(), it.list);
+                }
+            }
+            q_done.set();
+        }
+    }
+
+    // vem da SVC, com a trava do kernel. Sem nada na fila, os comandos que nao sao lista rodam na hora (como antes);
+    // a lista, e tudo que vier atras dela, vai para a fila
+    void submit(const uint32_t *c, os::Lock &lk) {
+        uint32_t type = c[0] & 0xFF;
+        {
+            os::Lock ql(q_lock);
+            if (type != 0x01 && q.empty() && !q_busy) {
+                ql.unlock();
+                gx_inline++;
+                gx_lock.lock();  // livre: a thread GX esta parada e so a SVC (com a trava do kernel) enfileira
+                gx_work(c);
+                gx_lock.unlock();
+                return;
+            }
+        }
+        // limite: o jogo nao passa de 8 comandos na frente da GPU (espera sem segurar a trava nem a vez)
+        bool full;
+        {
+            os::Lock ql(q_lock);
+            full = q.size() >= 8;
+        }
+        if (full) {
+            uint64_t t0 = os::now_ns();
+            gx_waits++;
+            kernel::Thread *self = kernel::current_thread();
+            kernel::release_cpu();
+            lk.unlock();
+            diag::set("gsp: esperando a fila GX");
+            for (;;) {
+                {
+                    os::Lock ql(q_lock);
+                    if (q.size() < 8) break;
+                }
+                q_done.wait(50);
+            }
+            lk.lock();
+            kernel::reacquire_cpu(lk, self);
+            gx_wait_ns += os::now_ns() - t0;
+        }
+        os::Lock ql(q_lock);
+        q.push_back(GxItem());
+        GxItem &it = q.back();
+        memcpy(it.c, c, sizeof(it.c));
+        if (type == 0x01) {
+            if (command_lists++ == 0) LOG("gsp: primeira lista de comandos da GPU (%08x, %#x bytes)", c[1], c[2]);
+            uint32_t v = vaddr(c[1]), bytes = (c[2] / 4) * 4;
+            if (bytes && bytes <= 0x100000 && mem::is_committed(mem::page_down(v)) &&
+                mem::is_committed(mem::page_down(v + bytes - 1))) {
+                if (!spare_lists.empty()) std::swap(it.list, spare_lists.back()), spare_lists.pop_back();
+                it.list.resize(bytes);
+                memcpy(&it.list[0], mem::ptr(v), bytes);
+            }
+        }
+        gx_queued++;
+        q_done.reset();
+        q_wake.set();
+    }
+
+    // um comando GX que nao e lista (com a trava do kernel e a da GPU)
+    void gx_work(const uint32_t *c) {
+        diag::set("gsp: comando GX", c[0] & 0xFF);
+        switch (c[0] & 0xFF) {
+        case 0x00:  // RequestDma(origem, destino, tamanho)
+            if (pica::gpu::active()) pica::gpu::before_cpu_read(c[1], c[3]);
+            pica::vram_written(c[2], c[3]);
+            memmove(mem::ptr(c[2]), mem::ptr(c[1]), c[3]);
+            pica::vram_written(c[2], c[3]);
+            raise(DMA);
+            break;
+        case 0x02:  // MemoryFill
+            memory_fill(c[1], c[2], c[3], c[7] & 0xFFFF);
+            memory_fill(c[4], c[5], c[6], c[7] >> 16);
+            if (pica::gpu::active()) {
+                pica::gpu::memory_filled(c[1], c[3], c[2], c[7] & 0xFFFF);
+                pica::gpu::memory_filled(c[4], c[6], c[5], c[7] >> 16);
+            }
+            if (c[1]) raise(PSC0);
+            if (c[4]) raise(PSC1);
+            break;
+        case 0x03:  // DisplayTransfer
+            pica::display_transfer(c[1], c[2], c[3], c[4], c[5]);
+            raise(PPF);
+            break;
+        case 0x04:  // TextureCopy
+            pica::texture_copy(c[1], c[2], c[3], c[4], c[5], c[6]);
+            raise(PPF);
+            break;
+        case 0x05:  // FlushCacheRegions
+            break;
+        default:
+            LOG("gsp: comando GX desconhecido %#x", c[0] & 0xFF);
+        }
+    }
+
     void run_command(const uint32_t *c, os::Lock &lk) {
+        if (parallel) {
+            submit(c, lk);
+            return;
+        }
         // uma thread por vez dirige a GPU; esperar por ela nunca segura a trava do kernel
         if (!gx_lock.try_lock()) {
             lk.unlock();
@@ -330,6 +511,7 @@ struct Gsp : Service {
             Request::Response r = req.reply(2, 2, RESULT_FIRST_INIT);
             r.push(t);
             r.push_handle(kernel::add_handle(shared));
+            if (!vblank_started) start_gx_thread();
             start_vblank();
             break;
         }

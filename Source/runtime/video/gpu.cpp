@@ -16,6 +16,7 @@
 #include "../core/log.h"
 #include "../core/mem.h"
 #include "../core/os.h"
+#include "../hle/service.h"
 
 #if defined(_XBOX)
 #include <d3dx9.h>
@@ -404,14 +405,35 @@ struct Surface {
     uint32_t checked;    // lote em que a memoria do jogo ja foi conferida (uma conferencia por lote)
     uint32_t vram_seen;  // Teste 13: carimbo da VRAM da ultima conferencia
     uint32_t skips;      // conferencias puladas (a cada 32 confere mesmo assim)
+    uint32_t k;          // Teste 17: escala da resolucao interna (alvos do tamanho da tela; os pequenos ficam em 1)
+#if defined(_XBOX)
+    uint32_t edram_base, edram_tiles;  // lugar na EDRAM (pode dividir espaco com outra superficie)
+#endif
+    uint32_t sw() const { return width * k; }   // tamanho de verdade do alvo no D3D
+    uint32_t sh() const { return height * k; }
     uint32_t bpp() const { return depth ? (format == 0 ? 2 : format == 3 ? 4 : 3) : fb_bpp(format); }
     uint32_t bytes() const { return width * height * bpp(); }
 };
 std::vector<Surface *> surfaces;
 uint32_t batch_serial = 0;  // conta os lotes executados (conferencias de memoria uma vez por lote)
+// Teste 17: resolucao interna. Os alvos do tamanho da tela (256x416 e 256x320, onde o jogo desenha as duas telas)
+// sao desenhados `g_scale` vezes maiores, e as imagens de tela tambem; o frontend recebe os tamanhos do 3DS e so
+// estica menos. Os alvos pequenos (128x128 e menores) viram textura e voltam para a memoria do jogo: ficam em 1
+uint32_t g_scale = 1;
+uint32_t scale_for(uint32_t w, uint32_t h) { return w >= 240 && h >= 240 ? g_scale : 1; }
 #if defined(_XBOX)
-uint32_t edram_next = 0;  // primeiro ladrilho livre da EDRAM depois do back buffer
+// EDRAM: 2048 ladrilhos de 5120 bytes. Com a escala os alvos nao cabem todos ao mesmo tempo: cada um tem um lugar fixo
+// (o par cor/profundidade do mesmo tamanho nunca divide espaco) e, antes de desenhar num lugar, quem estava ali e
+// guardado na copia persistente e marcado fora da EDRAM; volta da copia quando for usado de novo (como depois do
+// Present). O back buffer so e usado no draw() do frontend, na mesma thread e depois dos lotes
+const uint32_t EDRAM_TILES = 2048;
+uint32_t edram_next = 0;  // proximo ladrilho livre
+uint32_t edram_evictions = 0;
+uint32_t lcd_edram_base = 0;  // as imagens de tela so passam pela EDRAM na copia: dividem um lugar so
+struct Surface;
+void edram_claim(uint32_t base, uint32_t tiles, Surface *self, Surface *keep);
 #endif
+void claim(Surface *s, Surface *keep);
 IDirect3DSurface9 *bound_color = nullptr, *bound_depth = nullptr;
 
 // Teste 13: conferencia das escritas na VRAM. NSMB2_TEX_CHECK (PC) confere sempre; no console 1 em 32 das conferencias
@@ -436,6 +458,20 @@ uint64_t guest_hash(const Surface &s) {
     return g ? hash_bytes(g, s.bytes()) : 0;
 }
 
+#if defined(_XBOX)
+// lugar para `tiles` ladrilhos a partir do proximo livre (volta ao inicio no fim), fora de `avoid`
+uint32_t edram_alloc(uint32_t tiles, const Surface *avoid, bool advance) {
+    uint32_t base = edram_next;
+    if (base + tiles > EDRAM_TILES) base = 0;
+    if (avoid && base < avoid->edram_base + avoid->edram_tiles && avoid->edram_base < base + tiles) {
+        base = avoid->edram_base + avoid->edram_tiles;
+        if (base + tiles > EDRAM_TILES) base = 0;
+    }
+    if (advance) edram_next = base + tiles;
+    return base;
+}
+#endif
+
 Surface *find_surface(uint32_t addr, uint32_t w, uint32_t h, uint32_t format, bool depth, bool create) {
     for (size_t i = 0; i < surfaces.size(); i++) {
         Surface *s = surfaces[i];
@@ -445,44 +481,51 @@ Surface *find_surface(uint32_t addr, uint32_t w, uint32_t h, uint32_t format, bo
     Surface *s = new Surface;
     memset(s, 0, sizeof(*s));
     s->addr = addr, s->width = w, s->height = h, s->format = format, s->depth = depth;
+    s->k = scale_for(w, h);
+    UINT W = s->sw(), H = s->sh();  // alvo, copia e leitura na escala; a recarga (staging) no tamanho do 3DS
     HRESULT hr;
 #if defined(_XBOX)
     D3DFORMAT f = depth ? D3DFMT_D24S8 : D3DFMT_A8R8G8B8;
-    UINT tiles = XGSurfaceSize(w, h, f, D3DMULTISAMPLE_NONE);
-    if (edram_next + tiles > 2048) {
-        LOG("gpu: EDRAM cheia (%u ladrilhos); reaproveitando o inicio", edram_next);
-        edram_next = 720;
-        for (size_t i = 0; i < surfaces.size(); i++) surfaces[i]->in_target = false;
-    }
+    UINT tiles = XGSurfaceSize(W, H, f, D3DMULTISAMPLE_NONE);
+    const Surface *pair = nullptr;
+    for (size_t i = 0; i < surfaces.size(); i++)
+        if (surfaces[i]->width == w && surfaces[i]->height == h && surfaces[i]->depth != depth) pair = surfaces[i];
+    s->edram_base = edram_alloc(tiles, pair, true);
+    s->edram_tiles = tiles;
     D3DSURFACE_PARAMETERS sp;
     memset(&sp, 0, sizeof(sp));
-    sp.Base = edram_next;
+    sp.Base = s->edram_base;
     sp.HierarchicalZBase = 0xFFFFFFFF;
-    edram_next += tiles;
     if (depth) {
-        hr = dev->CreateDepthStencilSurface(w, h, f, D3DMULTISAMPLE_NONE, 0, FALSE, &s->target, &sp);
+        hr = dev->CreateDepthStencilSurface(W, H, f, D3DMULTISAMPLE_NONE, 0, FALSE, &s->target, &sp);
         // copia persistente da profundidade (Resolve de D24S8; lida no pixel shader, como na amostra de shadow maps
         // do XDK) para voltar a EDRAM depois do Present
-        if (SUCCEEDED(hr)) hr = dev->CreateTexture(w, h, 1, 0, D3DFMT_D24S8, 0, &s->copy, NULL);
+        if (SUCCEEDED(hr)) hr = dev->CreateTexture(W, H, 1, 0, D3DFMT_D24S8, 0, &s->copy, NULL);
     }
     else {
-        hr = dev->CreateRenderTarget(w, h, f, D3DMULTISAMPLE_NONE, 0, FALSE, &s->target, &sp);
-        if (SUCCEEDED(hr)) hr = dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, 0, &s->copy, NULL);
+        hr = dev->CreateRenderTarget(W, H, f, D3DMULTISAMPLE_NONE, 0, FALSE, &s->target, &sp);
+        if (SUCCEEDED(hr)) hr = dev->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, 0, &s->copy, NULL);
         if (SUCCEEDED(hr)) hr = dev->CreateTexture(w, h, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &s->staging, NULL);
     }
 #else
     if (depth) {
-        hr = dev->CreateDepthStencilSurface(w, h, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &s->target, NULL);
+        hr = dev->CreateDepthStencilSurface(W, H, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, FALSE, &s->target, NULL);
     } else {
-        hr = dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &s->copy, NULL);
+        hr = dev->CreateTexture(W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &s->copy, NULL);
         if (SUCCEEDED(hr)) hr = s->copy->GetSurfaceLevel(0, &s->target);
         if (SUCCEEDED(hr)) hr = dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &s->staging, NULL);
         if (SUCCEEDED(hr))
-            hr = dev->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &s->readback, NULL);
+            hr = dev->CreateOffscreenPlainSurface(W, H, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &s->readback, NULL);
     }
 #endif
-    if (FAILED(hr)) fatal("gpu: superficie %ux%u (%s) nao foi criada (%08X)", w, h, depth ? "profundidade" : "cor", (unsigned)hr);
-    LOG("gpu: superficie %s %08x %ux%u formato %u", depth ? "de profundidade" : "de cor", addr, w, h, format);
+    if (FAILED(hr)) fatal("gpu: superficie %ux%u (%s) nao foi criada (%08X)", W, H, depth ? "profundidade" : "cor", (unsigned)hr);
+#if defined(_XBOX)
+    LOG("gpu: superficie %s %08x %ux%u formato %u, escala %u (%ux%u), EDRAM %u+%u", depth ? "de profundidade" : "de cor",
+        addr, w, h, format, s->k, W, H, s->edram_base, s->edram_tiles);
+#else
+    LOG("gpu: superficie %s %08x %ux%u formato %u, escala %u (%ux%u)", depth ? "de profundidade" : "de cor", addr, w, h,
+        format, s->k, W, H);
+#endif
     surfaces.push_back(s);
     return s;
 }
@@ -501,6 +544,8 @@ void bind(Surface *color, Surface *depth) {
 
 // quad de tela cheia com a textura `t` (copia sem filtro) no alvo ligado
 void draw_copy(IDirect3DBaseTexture9 *t, uint32_t w, uint32_t h, float v0 = 0.0f, float v1 = 1.0f) {
+    D3DVIEWPORT9 vp = {0, 0, w, h, 0.0f, 1.0f};  // Teste 17: o alvo inteiro (o viewport do ultimo desenho pode ser outro)
+    dev->SetViewport(&vp);
     float hx = -1.0f / float(w), hy = 1.0f / float(h);
     float v[4][4] = {{-1 + hx, 1 + hy, 0, v0}, {1 + hx, 1 + hy, 1, v0}, {-1 + hx, -1 + hy, 0, v1}, {1 + hx, -1 + hy, 1, v1}};
     struct V {
@@ -542,8 +587,9 @@ void reload(Surface *s) {
     if (FAILED(s->staging->LockRect(0, &lr, NULL, 0))) return;
     guest_to_argb(*s, (uint32_t *)lr.pBits, uint32_t(lr.Pitch / 4));
     s->staging->UnlockRect(0);
+    claim(s, nullptr);
     bind(s, nullptr);
-    draw_copy(s->staging, s->width, s->height);
+    draw_copy(s->staging, s->sw(), s->sh());  // a imagem do 3DS esticada para a escala
     s->in_target = true;
     s->copy_stale = true;
     s->gpu_newer = false;
@@ -554,6 +600,10 @@ void reload(Surface *s) {
 void resolve(Surface *s) {
     if (!s->copy_stale) return;
 #if defined(_XBOX)
+    if (!s->in_target) {  // fora da EDRAM: a copia ja tem o conteudo (guardado antes de sair)
+        s->copy_stale = false;
+        return;
+    }
     if (s->depth) {
         if (!s->copy) return;
         IDirect3DSurface9 *prev = bound_depth;
@@ -576,6 +626,29 @@ void resolve(Surface *s) {
 // Teste 16 (NSMB2-21): devolucoes canceladas porque a CPU escreveu por cima da superficie depois do ultimo desenho
 uint32_t write_backs_dropped = 0;
 
+#if defined(_XBOX)
+// antes de desenhar em [base, base+tiles): quem estava ali (fora `self` e `keep`) vai para a copia e sai da EDRAM
+void edram_claim(uint32_t base, uint32_t tiles, Surface *self, Surface *keep) {
+    for (size_t i = 0; i < surfaces.size(); i++) {
+        Surface *o = surfaces[i];
+        if (o == self || o == keep || !o->in_target) continue;
+        if (base < o->edram_base + o->edram_tiles && o->edram_base < base + tiles) {
+            resolve(o);
+            o->in_target = false;
+            edram_evictions++;
+        }
+    }
+}
+#endif
+
+void claim(Surface *s, Surface *keep) {
+#if defined(_XBOX)
+    edram_claim(s->edram_base, s->edram_tiles, s, keep);
+#else
+    (void)s, (void)keep;
+#endif
+}
+
 // devolve a imagem da GPU para a memoria do jogo
 void write_back(Surface *s) {
     if (!s->gpu_newer || s->depth) return;
@@ -593,13 +666,14 @@ void write_back(Surface *s) {
                 s->addr, s->width, s->height);
         return;
     }
-    std::vector<uint32_t> argb(size_t(s->width) * s->height);
+    // Teste 17: a imagem esta na escala k; volta para a memoria o pixel do centro de cada bloco k x k
+    const uint32_t k = s->k, W = s->sw(), H = s->sh();
+    std::vector<uint32_t> big(size_t(W) * H);
 #if defined(_XBOX)
     resolve(s);
     D3DLOCKED_RECT lr;
     if (FAILED(s->copy->LockRect(0, &lr, NULL, D3DLOCK_READONLY))) return;
-    XGUntileTextureLevel(s->width, s->height, 0, XGGetGpuFormat(D3DFMT_A8R8G8B8), 0, &argb[0], s->width * 4, NULL,
-                         lr.pBits, NULL);
+    XGUntileTextureLevel(W, H, 0, XGGetGpuFormat(D3DFMT_A8R8G8B8), 0, &big[0], W * 4, NULL, lr.pBits, NULL);
     s->copy->UnlockRect(0);
 #else
     HRESULT grt = dev->GetRenderTargetData(s->target, s->readback);
@@ -609,9 +683,17 @@ void write_back(Surface *s) {
     }
     D3DLOCKED_RECT lr;
     if (FAILED(s->readback->LockRect(&lr, NULL, D3DLOCK_READONLY))) return;
-    for (uint32_t y = 0; y < s->height; y++) memcpy(&argb[size_t(y) * s->width], (uint8_t *)lr.pBits + y * lr.Pitch, s->width * 4);
+    for (uint32_t y = 0; y < H; y++) memcpy(&big[size_t(y) * W], (uint8_t *)lr.pBits + y * lr.Pitch, W * 4);
     s->readback->UnlockRect();
 #endif
+    std::vector<uint32_t> argb(size_t(s->width) * s->height);
+    if (k == 1) {
+        argb.swap(big);
+    } else {
+        for (uint32_t y = 0; y < s->height; y++)
+            for (uint32_t x = 0; x < s->width; x++)
+                argb[size_t(y) * s->width + x] = big[size_t(y * k + k / 2) * W + x * k + k / 2];
+    }
     static int logged = 0;
     if (logged < 6) {  // diagnostico: o que voltou da GPU
         uint32_t lit = 0;
@@ -633,7 +715,7 @@ void write_back(Surface *s) {
 // antes de desenhar: o render target precisa ter o conteudo atual
 // reescreve a profundidade da EDRAM a partir da copia (alvo de cor ligado, cor sem escrita)
 void restore_depth(Surface *s) {
-    float hx = -1.0f / float(s->width), hy = 1.0f / float(s->height);
+    float hx = -1.0f / float(s->sw()), hy = 1.0f / float(s->sh());
     struct V {
         float x, y, z, w, u, v;
     } q[4] = {{-1 + hx, 1 + hy, 0.5f, 1, 0, 0}, {1 + hx, 1 + hy, 0.5f, 1, 1, 0},
@@ -646,7 +728,7 @@ void restore_depth(Surface *s) {
     dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
     dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-    D3DVIEWPORT9 vp = {0, 0, s->width, s->height, 0.0f, 1.0f};
+    D3DVIEWPORT9 vp = {0, 0, s->sw(), s->sh(), 0.0f, 1.0f};
     dev->SetViewport(&vp);
     dev->SetRenderState(D3DRS_ZENABLE, TRUE);
     dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_ALWAYS);
@@ -660,9 +742,10 @@ void restore_depth(Surface *s) {
     dev->SetTexture(0, NULL);
 }
 
-void prepare(Surface *s) {
+void prepare(Surface *s, Surface *keep = nullptr) {
     if (s->depth) {
         if (!s->in_target) {
+            claim(s, keep);
             // primeiro uso: limpa; EDRAM perdida depois do Present (Xbox): volta da copia (o stencil volta limpo)
             dev->Clear(0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0f, 0);
             if (s->ever && s->copy && ps_depth) restore_depth(s);
@@ -693,8 +776,9 @@ void prepare(Surface *s) {
     }
     if (!s->in_target) {
         resolve(s);
+        claim(s, keep);
         bind(s, nullptr);
-        draw_copy(s->copy, s->width, s->height);
+        draw_copy(s->copy, s->sw(), s->sh());
         s->in_target = true;
     }
 }
@@ -707,33 +791,46 @@ struct LcdImage {
 #if !defined(_XBOX)
     IDirect3DSurface9 *readback;
 #endif
-    uint32_t w, h;
+    uint32_t w, h;  // no tamanho do 3DS (o frontend calcula a tela com eles)
+    uint32_t k;     // Teste 17: a textura tem w*k x h*k
+#if defined(_XBOX)
+    uint32_t edram_base, edram_tiles;
+#endif
 };
 std::map<uint32_t, LcdImage> lcd_images;
 
-LcdImage *lcd_image(uint32_t id, uint32_t w, uint32_t h) {
+LcdImage *lcd_image(uint32_t id, uint32_t w, uint32_t h, uint32_t k) {
     LcdImage &img = lcd_images[id];
-    if (img.tex && img.w == w && img.h == h) return &img;
     if (img.tex) return &img;  // tamanho novo: reaproveita (raro); a copia usa o tamanho antigo
-    img.w = w, img.h = h;
+    img.w = w, img.h = h, img.k = k;
+    const UINT W = w * k, H = h * k;
     HRESULT hr;
 #if defined(_XBOX)
-    UINT tiles = XGSurfaceSize(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE);
+    UINT tiles = XGSurfaceSize(W, H, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE);
+    // um lugar so para todas, no inicio (o lugar do back buffer, que o frontend so usa depois dos lotes): ate a escala
+    // 2 nao divide com ninguem; na 3 divide so com a cor da tela (que volta da copia sem perda), nunca com a
+    // profundidade (volta sem o stencil). No Xenia, com o lugar tirado do espaco livre, a profundidade criada depois
+    // caiu por cima das imagens e saia da EDRAM ~120 vezes por segundo
+    lcd_edram_base = 0;
+    img.edram_base = lcd_edram_base, img.edram_tiles = tiles;
     D3DSURFACE_PARAMETERS sp;
     memset(&sp, 0, sizeof(sp));
-    if (edram_next + tiles > 2048) edram_next = 720;
-    sp.Base = edram_next;
+    sp.Base = img.edram_base;
     sp.HierarchicalZBase = 0xFFFFFFFF;
-    edram_next += tiles;
-    hr = dev->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &img.target, &sp);
-    if (SUCCEEDED(hr)) hr = dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, 0, &img.tex, NULL);
+    hr = dev->CreateRenderTarget(W, H, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &img.target, &sp);
+    if (SUCCEEDED(hr)) hr = dev->CreateTexture(W, H, 1, 0, D3DFMT_A8R8G8B8, 0, &img.tex, NULL);
 #else
-    hr = dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &img.tex, NULL);
+    hr = dev->CreateTexture(W, H, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &img.tex, NULL);
     if (SUCCEEDED(hr)) hr = img.tex->GetSurfaceLevel(0, &img.target);
-    if (SUCCEEDED(hr)) hr = dev->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &img.readback, NULL);
+    if (SUCCEEDED(hr)) hr = dev->CreateOffscreenPlainSurface(W, H, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &img.readback, NULL);
 #endif
-    if (FAILED(hr)) fatal("gpu: imagem de tela %ux%u nao foi criada (%08X)", w, h, (unsigned)hr);
-    LOG("gpu: imagem de tela %u (%ux%u) direto da GPU", id, w, h);
+    if (FAILED(hr)) fatal("gpu: imagem de tela %ux%u nao foi criada (%08X)", W, H, (unsigned)hr);
+#if defined(_XBOX)
+    LOG("gpu: imagem de tela %u (%ux%u, escala %u: %ux%u) direto da GPU, EDRAM %u+%u", id, w, h, k, W, H, img.edram_base,
+        img.edram_tiles);
+#else
+    LOG("gpu: imagem de tela %u (%ux%u, escala %u: %ux%u) direto da GPU", id, w, h, k, W, H);
+#endif
     return &img;
 }
 
@@ -741,16 +838,17 @@ void run_lcd_copy(const Job &j) {
     Surface *s = find_surface(j.addr, j.width, j.height, j.format, false, false);
     if (!s) return;
     if (s->in_target) resolve(s);
-    LcdImage *img = lcd_image(j.id, s->width, j.rows);
+    LcdImage *img = lcd_image(j.id, s->width, j.rows, s->k);
+#if defined(_XBOX)
+    edram_claim(img->edram_base, img->edram_tiles, nullptr, nullptr);
+#endif
     dev->SetRenderTarget(0, img->target);
     dev->SetDepthStencilSurface(NULL);
     bound_color = img->target, bound_depth = nullptr;
-    D3DVIEWPORT9 vp = {0, 0, img->w, img->h, 0.0f, 1.0f};
-    dev->SetViewport(&vp);
     float v0 = float(j.row0) / float(s->height), v1 = float(j.row0 + j.rows) / float(s->height);
     if (j.flip) std::swap(v0, v1);
     dev->BeginScene();
-    draw_copy(s->copy, img->w, img->h, v0, v1);
+    draw_copy(s->copy, img->w * img->k, img->h * img->k, v0, v1);
     dev->EndScene();
 #if defined(_XBOX)
     dev->Resolve(D3DRESOLVE_RENDERTARGET0, NULL, img->tex, NULL, 0, 0, NULL, 0, 0, NULL);
@@ -762,24 +860,27 @@ void run_lcd_read(const Job &j) {
     std::map<uint32_t, LcdImage>::iterator it = lcd_images.find(j.id);
     if (it == lcd_images.end()) return;
     LcdImage &img = it->second;
-    std::vector<uint32_t> argb(size_t(img.w) * img.h);
+    const uint32_t k = img.k, W = img.w * k, H = img.h * k;
+    std::vector<uint32_t> argb(size_t(W) * H);
 #if defined(_XBOX)
     D3DLOCKED_RECT lr;
     if (FAILED(img.tex->LockRect(0, &lr, NULL, D3DLOCK_READONLY))) return;
-    XGUntileTextureLevel(img.w, img.h, 0, XGGetGpuFormat(D3DFMT_A8R8G8B8), 0, &argb[0], img.w * 4, NULL, lr.pBits, NULL);
+    XGUntileTextureLevel(W, H, 0, XGGetGpuFormat(D3DFMT_A8R8G8B8), 0, &argb[0], W * 4, NULL, lr.pBits, NULL);
     img.tex->UnlockRect(0);
 #else
     if (FAILED(dev->GetRenderTargetData(img.target, img.readback))) return;
     D3DLOCKED_RECT lr;
     if (FAILED(img.readback->LockRect(&lr, NULL, D3DLOCK_READONLY))) return;
-    for (uint32_t y = 0; y < img.h; y++) memcpy(&argb[size_t(y) * img.w], (uint8_t *)lr.pBits + y * lr.Pitch, img.w * 4);
+    for (uint32_t y = 0; y < H; y++) memcpy(&argb[size_t(y) * W], (uint8_t *)lr.pBits + y * lr.Pitch, W * 4);
     img.readback->UnlockRect();
 #endif
-    // tela: coluna x = linha row0 + x da imagem; linha y = pixel 239 - y dessa linha
+    // tela: coluna x = linha row0 + x da imagem; linha y = pixel 239 - y dessa linha. Na escala k: o pixel do centro
+    // de cada bloco k x k (as capturas continuam no tamanho do 3DS)
     for (uint32_t y = 0; y < 240; y++)
         for (uint32_t x = 0; x < j.width; x++) {
             uint32_t r = j.row0 + x, c = 239 - y;
-            j.out[size_t(y) * j.width + x] = r < img.h && c < img.w ? (argb[size_t(r) * img.w + c] | 0xFF000000u) : 0xFF000000u;
+            j.out[size_t(y) * j.width + x] =
+                r < img.h && c < img.w ? (argb[size_t(r * k + k / 2) * W + c * k + k / 2] | 0xFF000000u) : 0xFF000000u;
         }
 }
 
@@ -1070,16 +1171,17 @@ void run_draw(const Batch &b, const DrawRec &d) {
         if (d.key.sample[u]) tex[u] = texture_for(d.tex[u]);
     uint64_t t1 = os::now_ns();
     part_textures += int64_t(t1 - t0);
-    prepare(cs);
+    prepare(cs, ds);
     bind(cs, ds);
-    if (ds) prepare(ds);
+    if (ds) prepare(ds, cs);
     uint64_t t2 = os::now_ns();
     part_prepare += int64_t(t2 - t1);
     cs->gpu_newer = true;
     if (ds && (d.depth_write || d.stencil)) ds->copy_stale = true;
     cs->copy_stale = true;
 
-    D3DVIEWPORT9 vp = {0, 0, d.width, d.height, 0.0f, 1.0f};
+    const uint32_t ks = cs->k;  // Teste 17: o alvo e ks vezes maior que o do 3DS
+    D3DVIEWPORT9 vp = {0, 0, d.width * ks, d.height * ks, 0.0f, 1.0f};
     dev->SetViewport(&vp);
     // Etapa 5: a GPU recorta e descarta. Modo 1 do PICA (descarta area >= 0 com y para cima) = D3DCULL_CCW aqui
     // (conferido contra o caminho da CPU nas capturas do PC: o mapeamento ao contrario apagava fundos e moedas)
@@ -1148,8 +1250,8 @@ void run_draw(const Batch &b, const DrawRec &d) {
         if (on) {
             if (x1 <= x0 || y1 <= y0) return;  // nada visivel
             RECT r;
-            r.left = x0, r.right = x1;
-            r.top = int(d.height) - y1, r.bottom = int(d.height) - y0;
+            r.left = x0 * int(ks), r.right = x1 * int(ks);
+            r.top = (int(d.height) - y1) * int(ks), r.bottom = (int(d.height) - y0) * int(ks);
             dev->SetScissorRect(&r);
         }
         dev->SetRenderState(D3DRS_SCISSORTESTENABLE, on ? TRUE : FALSE);
@@ -1191,7 +1293,10 @@ void run_draw(const Batch &b, const DrawRec &d) {
             dev->SetVertexShaderConstantF(0, &b.uniforms[size_t(d.uni) * 384], 96);
             uni_batch = &b, uni_uploaded = d.uni;
         }
-        float k[12] = {1, 1, 1, 1, d.vsk[0], d.vsk[1], d.vsk[2], d.vsk[3], d.vsk[4], d.vsk[5], 0, 0};
+        // o meio pixel do D3D9 em vsk[1] e vsk[3] foi gravado para o tamanho do 3DS: troca pelo do alvo na escala
+        float W = float(d.width), H = float(d.height);
+        float kx = d.vsk[1] + 1.0f / W - 1.0f / (W * float(ks)), ky = d.vsk[3] - 1.0f / H + 1.0f / (H * float(ks));
+        float k[12] = {1, 1, 1, 1, d.vsk[0], kx, d.vsk[2], ky, d.vsk[4], d.vsk[5], 0, 0};
         dev->SetVertexShaderConstantF(96, k, 3);
         dev->SetVertexShaderConstantF(99, &d.fixedv[0][0], 16);
         hr = dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, d.count, d.icount / 3, &b.indices[d.ifirst], D3DFMT_INDEX16,
@@ -1199,7 +1304,7 @@ void run_draw(const Batch &b, const DrawRec &d) {
     } else {
         dev->SetVertexDeclaration(decl_draw);
         dev->SetVertexShader(vs_draw);
-        float half[4] = {-1.0f / float(d.width), 1.0f / float(d.height), 0, 0};
+        float half[4] = {-1.0f / float(d.width * ks), 1.0f / float(d.height * ks), 0, 0};
         dev->SetVertexShaderConstantF(100, half, 1);
         hr = dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, d.count, d.icount / 3, &b.indices[d.ifirst], D3DFMT_INDEX16,
                                          &b.verts[d.first], sizeof(GpuVertex));
@@ -1240,6 +1345,7 @@ void run_fill(uint32_t start, uint32_t end, uint32_t value, uint32_t control) {
         // a memoria ja foi preenchida pela CPU: limpa o alvo com a cor do primeiro pixel e marca em acordo
         const uint8_t *g = phys(s->addr, s->bytes());
         if (!g) continue;
+        claim(s, nullptr);
         bind(s->depth ? nullptr : s, s->depth ? s : nullptr);
         if (s->depth) {
             // so com um render target ligado o Clear funciona: usa um alvo de cor qualquer do mesmo tamanho
@@ -1248,6 +1354,8 @@ void run_fill(uint32_t start, uint32_t end, uint32_t value, uint32_t control) {
                 if (!surfaces[j]->depth && surfaces[j]->width == s->width && surfaces[j]->height == s->height) any = surfaces[j];
             if (!any) continue;
             bind(any, s);
+            D3DVIEWPORT9 vp = {0, 0, s->sw(), s->sh(), 0.0f, 1.0f};  // o Clear vale para o viewport
+            dev->SetViewport(&vp);
             uint32_t z = s->format == 0 ? load16(g) : uint32_t(g[0] | (g[1] << 8) | (g[2] << 16));
             float zf = float(z) / float(s->format == 0 ? 0xFFFF : 0xFFFFFF);
             DWORD stencil = s->format == 3 ? g[3] : 0;
@@ -1255,6 +1363,8 @@ void run_fill(uint32_t start, uint32_t end, uint32_t value, uint32_t control) {
             s->in_target = true;
         } else {
             Rgba c = fb_decode(s->format, g);
+            D3DVIEWPORT9 vp = {0, 0, s->sw(), s->sh(), 0.0f, 1.0f};
+            dev->SetViewport(&vp);
             dev->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_ARGB(c.a, c.r, c.g, c.b), 1.0f, 0);
             s->in_target = true;
             s->copy_stale = true;
@@ -1465,9 +1575,13 @@ bool init(void *device) {
                                 D3DDECL_END()};
     dev->CreateVertexDeclaration(draw, &decl_draw);
     dev->CreateVertexDeclaration(copy, &decl_copy);
+    g_scale = uint32_t(hle::settings().scale);
 #if defined(_XBOX)
-    edram_next = 720;  // depois do back buffer de 1280x720
+    // ate a escala 2 tudo cabe depois do back buffer de 1280x720 (720 ladrilhos), como antes; na 3 a cor e a
+    // profundidade da tela (780 ladrilhos cada) comecam do inicio, que o frontend so usa depois dos lotes
+    edram_next = g_scale >= 3 ? 0 : 720;
 #endif
+    LOG("gpu: resolucao interna %ux (tela de cima %ux%u)", g_scale, 400 * g_scale, 240 * g_scale);
     rec.lut_index = -1;
     rec.uni_index = -1;
     g_active = true;
@@ -1552,6 +1666,11 @@ void report(double seconds) {
         "livre %u MB de %u MB",
         texture_uploads, g_lut_snapshots, unsigned(shaders.size()), queue_peak, unsigned(surfaces.size()),
         unsigned(ms.dwAvailPhys >> 20), unsigned(ms.dwTotalPhys >> 20));
+#if defined(_XBOX)
+    if (edram_evictions) LOG("gpu: EDRAM: %.0f trocas/s (alvo guardado na copia para outro usar o lugar)",
+                             edram_evictions / seconds);
+    edram_evictions = 0;
+#endif
     texture_uploads = 0;
     g_lut_snapshots = 0;
     {
@@ -1885,7 +2004,9 @@ float *add_shaded(uint32_t program, uint32_t inputs, uint32_t count, const uint3
                   const Vec4 *fixed) {
     if (rec.skip || !count || !ntri || !inputs || inputs > 16 || count > 65535) return nullptr;
     if (rec.d.icount) recording->draws.push_back(rec.d);  // o desenho da CPU aberto vai antes (ordem)
-    DrawRec d = rec.d;
+    // Teste 18: o registro (~1,8 KB) e copiado uma vez, direto para o lote (antes: copia local e depois outra no vetor)
+    recording->draws.push_back(rec.d);
+    DrawRec &d = recording->draws.back();
     d.vs = program, d.inputs = inputs, d.cull = rec.cull;
     d.first = 0, d.count = count;
     d.raw_first = uint32_t(recording->raw.n);
@@ -1899,8 +2020,8 @@ float *add_shaded(uint32_t program, uint32_t inputs, uint32_t count, const uint3
     // constantes: retrato novo so quando o jogo escreveu alguma desde o ultimo deste lote
     if (rec.uni_index < 0 || rec.uni_version != vs_float_version) {
         size_t at = recording->uniforms.size();
-        recording->uniforms.resize(at + 384);
-        memcpy(&recording->uniforms[at], vs.f, 96 * sizeof(Vec4));
+        const float *f = &vs.f[0][0];
+        recording->uniforms.insert(recording->uniforms.end(), f, f + 384);  // Teste 18: sem zerar antes de copiar
         rec.uni_index = int(at / 384), rec.uni_version = vs_float_version;
     }
     d.uni = rec.uni_index;
@@ -1912,7 +2033,6 @@ float *add_shaded(uint32_t program, uint32_t inputs, uint32_t count, const uint3
     d.vsk[3] = (2.0f * rec.half_h + 2.0f * rec.vy) / H - 1.0f + 1.0f / H;
     d.vsk[4] = rec.depth_scale, d.vsk[5] = rec.depth_offset;
     d.vp[0] = rec.vx, d.vp[1] = rec.vy, d.vp[2] = rec.vx + 2.0f * rec.half_w, d.vp[3] = rec.vy + 2.0f * rec.half_h;
-    recording->draws.push_back(d);
     // reabre o desenho da CPU (triangulos recortados ou do modo imediato que vierem depois)
     rec.d.first = uint32_t(recording->verts.size());
     rec.d.count = 0;
@@ -2061,10 +2181,11 @@ bool lcd_source(uint32_t addr, uint32_t stride, uint32_t *id, uint32_t *row0) {
     return false;
 }
 
-void *lcd_texture(uint32_t id, uint32_t *w, uint32_t *h) {
+void *lcd_texture(uint32_t id, uint32_t *w, uint32_t *h, uint32_t *k) {
     std::map<uint32_t, LcdImage>::iterator it = lcd_images.find(id);
     if (it == lcd_images.end()) return nullptr;
     *w = it->second.w, *h = it->second.h;
+    if (k) *k = it->second.k;
     return it->second.tex;
 }
 
