@@ -477,12 +477,39 @@ os::Event g_quiet_done;
 
 volatile long quiet_pending = 0;
 QuietStats quiet_stats = {0, 0, 0, 0};
+uint32_t deferred_now = 0, deferred_at_svc = 0;
+
+namespace {
+struct Deferred {
+    void (*fn)(void *);
+    void *arg;
+};
+std::vector<Deferred> g_deferred, g_deferred_run;  // com a trava do kernel
+}  // namespace
+
+void defer_quiet(void (*fn)(void *), void *arg) {
+    if (!k().current) {
+        fn(arg);
+        deferred_now++;
+        return;
+    }
+    Deferred d = {fn, arg};
+    g_deferred.push_back(d);
+    quiet_pending = 1;
+}
 
 void quiet_point() {
+    if (!g_deferred.empty()) {
+        g_deferred_run.swap(g_deferred);  // na ordem em que vieram
+        for (size_t i = 0; i < g_deferred_run.size(); i++) g_deferred_run[i].fn(g_deferred_run[i].arg);
+        deferred_at_svc += uint32_t(g_deferred_run.size());
+        g_deferred_run.clear();
+    }
     QuietReq *q = g_quiet;
+    quiet_pending = g_deferred.empty() ? 0 : 1;
     if (!q) return;
     g_quiet = nullptr;
-    quiet_pending = 0;
+    quiet_pending = g_deferred.empty() ? 0 : 1;
     q->fn(q->arg);
     q->done = true;
     g_quiet_done.set();

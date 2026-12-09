@@ -219,6 +219,11 @@ bool selftest_lock_spin();  // o conserto do estado 0 da trava, sem threads (no 
 // pegam), entao a trava sozinha nao basta: fn roda com a trava, na hora se nenhuma thread do jogo tem a vez, senao
 // na proxima SVC da thread que tem a vez (quiet_point). Bloqueia ate fn terminar. Um pedido por vez.
 void run_quiet(void (*fn)(void *), void *arg);
+// NSMB2-24: como run_quiet, mas sem esperar (com a trava do kernel presa): fn roda na hora se nenhuma thread do jogo
+// tem a vez, senao no proximo quiet_point, antes de o jogo voltar a rodar codigo. Para gravar na memoria que o jogo
+// altera com ldrex/strex (fila de interrupcoes do GSP): o strex recompilado sempre "consegue" e apagaria a gravacao
+void defer_quiet(void (*fn)(void *), void *arg);
+extern uint32_t deferred_now, deferred_at_svc;  // o relatorio zera
 bool selftest_snd_queue_guard();  // a defesa da fila de som do nn::snd (NSMB2-16), no inicio
 extern uint32_t snd_queue_repairs;  // quantas vezes a fila de som foi consertada
 void quiet_point();  // chamado por recomp_svc com a trava presa

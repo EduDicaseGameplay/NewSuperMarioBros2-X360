@@ -40,6 +40,9 @@ struct Lcd {
     uint32_t addr, stride, format;
 };
 
+struct Gsp;
+Gsp *g_gsp = nullptr;  // o servico e unico
+
 struct Gsp : Service {
     std::shared_ptr<kernel::SharedMemory> shared;
     std::shared_ptr<kernel::Event> events[4];
@@ -73,6 +76,7 @@ struct Gsp : Service {
     Gsp() : Service("gsp::Gpu"), threads(0), vblank_started(false), command_lists(0), frames_rendered(0), vblanks(0),
             vblanks_merged(0), fps_since(0), parallel(false), q_busy(false), gx_queued(0), gx_inline(0), gx_waits(0),
             gx_wait_ns(0) {
+        g_gsp = this;
         shared = std::make_shared<kernel::SharedMemory>();
         shared->size = SHARED_SIZE;
         shared->name = "GSP";
@@ -82,8 +86,16 @@ struct Gsp : Service {
 
     uint8_t *shm(uint32_t off) { return mem::ptr(shared->address + off); }
 
-    // enfileira uma interrupcao para cada thread registrada e sinaliza o evento dela
-    void raise(Interrupt irq) {
+    // NSMB2-24 (teste 19): toda interrupcao entra na fila do jogo so com o codigo do jogo parado. A thread de
+    // interrupcoes do jogo tira da fila com ldrex/strex no cabecalho (indice e contagem, 00118558-001185a4) e o strex
+    // recompilado sempre "consegue": se o host grava a contagem entre os dois, a gravacao some. Com a fila GX paralela
+    // (teste 18) o P3D vinha da thread GX com o jogo rodando e as vezes sumia assim: o jogo esperava por ele para
+    // sempre (4 logs do console, quase sempre no mapa). O VBlank do timer tinha a mesma corrida, sem efeito visivel
+    static void raise_cb(void *arg) { g_gsp->raise_now(Interrupt(uintptr_t(arg))); }
+    void raise(Interrupt irq) { kernel::defer_quiet(raise_cb, (void *)uintptr_t(irq)); }
+
+    // enfileira uma interrupcao para cada thread registrada e sinaliza o evento dela (com o jogo parado)
+    void raise_now(Interrupt irq) {
         if (!shared->mapped) return;
         for (uint32_t t = 0; t < threads; t++) {
             uint8_t *q = shm(t * 0x40);
@@ -167,6 +179,9 @@ struct Gsp : Service {
         audio::decoded_samples = 0;
         if (t.lists / seconds < 2) kernel::dump_threads();  // teste 08: o que cada thread do jogo espera quando para
         if (vblanks_merged) LOG("gsp: %u VBlanks juntados (fila do jogo atrasada)", vblanks_merged), vblanks_merged = 0;
+        LOG("interrupcoes do GSP: %.0f/s na hora, %.0f/s na SVC seguinte (jogo rodando)", kernel::deferred_now / seconds,
+            kernel::deferred_at_svc / seconds);
+        kernel::deferred_now = kernel::deferred_at_svc = 0;
         if (pica::gpu::active()) pica::gpu::report(seconds);
     }
 
