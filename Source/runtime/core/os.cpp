@@ -52,6 +52,8 @@ void start_thread(void (*fn)(void *), void *arg, uint32_t stack_bytes, int hw_th
     CloseHandle(t);
 }
 
+void exit_current_thread() { ExitThread(0); }
+
 void move_current_thread(int hw_thread) {
 #if defined(_XBOX)
     if (hw_thread >= 0 && hw_thread < 6) XSetThreadProcessor(GetCurrentThread(), (DWORD)hw_thread);

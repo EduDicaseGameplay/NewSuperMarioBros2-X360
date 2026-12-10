@@ -63,6 +63,8 @@ void recomp_svc(Ctx *ctx, uint32_t imm, uint32_t addr);
 void recomp_lock_spin(Ctx *ctx, uint32_t lock);
 /* NSMB2-16: fila de buffers de uma voz do nn::snd conferida antes de pendurar um buffer (Voice::AppendWaveBuffer) */
 void recomp_snd_queue_guard(Ctx *ctx, uint32_t voice, uint32_t node);
+// NSMB2-25: antes da atualizacao do estado da voz (0x0015d9f0): contador de buffers com o DSP <= tamanho da fila
+void recomp_snd_status_guard(Ctx *ctx, uint32_t voice);
 void recomp_call_indirect(Ctx *ctx, uint32_t target);
 void recomp_unhandled(Ctx *ctx, uint32_t addr, const char *what);
 void recomp_coproc(Ctx *ctx, uint32_t addr, uint32_t raw);

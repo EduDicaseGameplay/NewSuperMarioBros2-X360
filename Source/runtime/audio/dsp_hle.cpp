@@ -207,6 +207,10 @@ struct Voice {
     bool cur_stereo, cur_looping;
     uint16_t cur_id, last_id;
     bool buffer_update;
+    // NSMB2-25: o aviso de troca de buffer ja foi gravado num estado que o jogo ainda nao leu. Continua no estado
+    // seguinte ate o jogo confirmar a leitura (ver tick_out)
+    bool update_reported;
+    uint16_t update_frames;  // quadros desde o primeiro aviso ainda nao lido
 
     // interpolacao
     uint64_t fpos;
@@ -238,6 +242,8 @@ struct Voice {
         cur_stereo = cur_looping = false;
         cur_id = last_id = 0;
         buffer_update = false;
+        update_reported = false;
+        update_frames = 0;
         fpos = 0;
         xn1 = xn2 = sample(0, 0);
         memset(frame, 0, sizeof(frame));
@@ -478,8 +484,8 @@ struct Voice {
 
     void status(const Region &w, uint32_t off) {
         w.at(off)[0] = enabled;
-        w.at(off)[1] = buffer_update;
-        buffer_update = false;
+        w.at(off)[1] = buffer_update || update_reported;
+        if (buffer_update) update_reported = true, buffer_update = false;
         w.put16(off + 2, sync_count);
         w.put32dsp(off + 4, sample_number);
         w.put16(off + 8, cur_id);
@@ -535,10 +541,13 @@ bool region1_is_current() {
 
 }  // namespace
 
+void forget_report();  // NSMB2-25 (abaixo)
+
 void reset() {
     ensure();
     for (int i = 0; i < SOURCES; i++) voices[i].clear();
     mixer->clear();
+    forget_report();
 }
 
 // Teste 11 (NSMB2-16): o quadro em tres fases. As fases que leem e gravam a RAM do DSP (tick_in, tick_out) rodam com
@@ -549,7 +558,17 @@ void reset() {
 namespace {
 bool g_one = false;      // a regiao de leitura deste quadro e a 1
 int16_t g_out[SAMPLES_PER_FRAME * 2];
+// NSMB2-25: onde e com que contador de quadro o ultimo estado foi gravado. O jogo le o estado de uma regiao e grava a
+// configuracao seguinte (com o contador de quadro + 1) nessa mesma regiao: contador mudado = estado lido
+bool g_rep_valid = false;
+bool g_rep_one = false;
+uint16_t g_rep_counter = 0;
+const uint16_t MAX_KEEP_FRAMES = 32;  // ~160 ms: se o jogo nunca confirmar, o aviso sai como antes
 }  // namespace
+
+uint32_t frames_total = 0, frames_unread = 0, updates_kept = 0, updates_dropped = 0;
+
+void forget_report() { g_rep_valid = false; }
 
 void tick_in() {
     ensure();
@@ -601,10 +620,36 @@ void tick_mix() {
     frontend::play_audio(g_out, SAMPLES_PER_FRAME);
 }
 
+// Teste 20 (NSMB2-25): o firmware apaga o aviso de troca de buffer depois de grava-lo uma vez. No 3DS a thread de som
+// do jogo le todo quadro; aqui o DSP segue o relogio e a thread do jogo as vezes passa mais de um quadro sem rodar
+// (as threads do jogo so trocam nas SVCs). O quadro seguinte gravava por cima o estado nao lido e o aviso sumia: o
+// jogo deixava na fila da voz um buffer que o DSP ja tinha tocado, reaproveitava esse buffer e a fila se cruzava
+// ("[fila de som]" e queda na thread de som ~48 min depois, console com o teste 19). Agora o aviso fica ate o jogo
+// gravar de novo na regiao onde o estado foi posto (contador de quadro mudado).
 void tick_out() {
     ensure();
-    Region write(mem::ptr(g_one ? REGION0 : REGION1));
+    frames_total++;
+    if (g_rep_valid) {
+        uint16_t now = Region(mem::ptr(g_rep_one ? REGION1 : REGION0)).u16(FRAME_COUNTER);
+        bool read = now != g_rep_counter;
+        if (!read) frames_unread++;
+        for (int i = 0; i < SOURCES; i++) {
+            Voice &v = voices[i];
+            if (!v.update_reported) continue;
+            if (read) {
+                v.update_reported = false, v.update_frames = 0;
+            } else if (++v.update_frames > MAX_KEEP_FRAMES) {
+                v.update_reported = false, v.update_frames = 0;
+                updates_dropped++;
+            } else {
+                updates_kept++;
+            }
+        }
+    }
+    bool w_one = !g_one;
+    Region write(mem::ptr(w_one ? REGION1 : REGION0));
     for (int i = 0; i < SOURCES; i++) voices[i].status(write, SOURCE_STATUS + i * SOURCE_STATUS_SIZE);
+    g_rep_valid = true, g_rep_one = w_one, g_rep_counter = write.u16(FRAME_COUNTER);
     for (int a = 0; a < 2; a++) {
         if (!mixer->aux_enabled[a]) continue;
         uint32_t base = INTERMEDIATE + a * 4 * SAMPLES_PER_FRAME * 4;

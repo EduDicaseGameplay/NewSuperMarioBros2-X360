@@ -48,6 +48,9 @@ HOOKS_BEFORE = [
     # NSMB2-16: Voice::AppendWaveBuffer do nn::snd, com a trava da voz presa e antes de andar na fila (r4 = voz,
     # r5 = buffer): um buffer que ja esta na fila viraria um circulo e o laco do fim da lista nunca terminaria
     ("    /* 0015ddf8: ldr r0, [r4, #48] */", "    recomp_snd_queue_guard(ctx, ctx->r[4], ctx->r[5]);"),
+    # NSMB2-25: atualizacao do estado da voz (r4 = voz, trava presa, cabeca nao nula), antes de ler o contador de
+    # buffers com o DSP (voz+52): o laco anda esse numero de elementos sem conferir o fim da lista
+    ("    /* 0015d9f0: ldrh r3, [r4, #52] */", "    recomp_snd_status_guard(ctx, ctx->r[4]);"),
 ]
 
 

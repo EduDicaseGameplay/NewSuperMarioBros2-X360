@@ -113,7 +113,7 @@ void report(double seconds, uint32_t calls) {
         std::vector<std::pair<uint32_t, const char *> > ws;
         for (int i = 0; i < WHERE_SLOTS; i++)
             if (g_where[s][i].n) ws.push_back(std::make_pair(g_where[s][i].n, g_where[s][i].where));
-        if (ws.empty()) continue;
+        if (ws.empty() || strcmp(diag::slot_name(s), "(livre)") == 0) continue;  // NSMB2-26: thread que saiu
         std::sort(ws.rbegin(), ws.rend());
         // threads paradas o tempo todo no mesmo lugar (threads do jogo sem a vez, o proprio perfil) so enchem o log
         if (ws[0].first >= g_samples - g_samples / 200 && (strcmp(ws[0].second, "kernel: esperando a vez da thread do jogo") == 0 ||

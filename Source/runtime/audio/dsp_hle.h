@@ -21,5 +21,8 @@ void tick_mix();
 void tick_out();
 // amostras decodificadas desde o ultimo relatorio (o relatorio zera)
 extern uint64_t decoded_samples;
+// NSMB2-25 (o relatorio zera): quadros, quadros em que o jogo nao tinha lido o estado anterior, avisos de troca de
+// buffer guardados para o estado seguinte e avisos que desistiram (o jogo nao leu em 32 quadros)
+extern uint32_t frames_total, frames_unread, updates_kept, updates_dropped;
 
 }  // namespace audio

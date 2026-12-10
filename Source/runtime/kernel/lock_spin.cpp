@@ -28,8 +28,14 @@ uint32_t g_arb_pos = 0;
 
 const uint32_t CS_ENTER_RETURN = 0x00115298u;  // retorno da chamada em CriticalSection::Enter
 
+// NSMB2-26: a TLS e reaproveitada, entao o lugar nao diz mais o id; vale a thread viva com essa TLS (sem nenhuma,
+// como no autoteste do inicio, o numero do lugar + 1, que e o id enquanto nenhuma thread saiu)
 uint32_t thread_of_tls(uint32_t tls) {
     if (tls < mem::TLS_BASE || (tls - mem::TLS_BASE) % 0x200) return 0;
+    for (size_t i = 0; i < k().threads.size(); i++) {
+        const Thread *t = k().threads[i].get();
+        if (t->ctx.tls == tls && t->state != T_DEAD) return t->id;
+    }
     return (tls - mem::TLS_BASE) / 0x200 + 1;
 }
 

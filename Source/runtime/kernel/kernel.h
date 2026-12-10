@@ -161,6 +161,7 @@ struct Kernel {
     std::map<Handle, std::shared_ptr<Object> > handles;
     Handle next_handle;
     uint32_t next_thread_id;
+    std::vector<uint8_t> tls_used;  // NSMB2-26: lugares de 0x200 bytes da TLS das threads do jogo
     uint64_t next_wait_id;
     uint32_t heap_size;
     uint32_t next_shared;
@@ -224,6 +225,8 @@ void run_quiet(void (*fn)(void *), void *arg);
 // altera com ldrex/strex (fila de interrupcoes do GSP): o strex recompilado sempre "consegue" e apagaria a gravacao
 void defer_quiet(void (*fn)(void *), void *arg);
 extern uint32_t deferred_now, deferred_at_svc;  // o relatorio zera
+// NSMB2-26: threads do jogo que sairam e threads novas que reaproveitaram a TLS de outra (totais)
+extern uint32_t threads_exited, tls_threads_reused;
 bool selftest_snd_queue_guard();  // a defesa da fila de som do nn::snd (NSMB2-16), no inicio
 extern uint32_t snd_queue_repairs;  // quantas vezes a fila de som foi consertada
 void quiet_point();  // chamado por recomp_svc com a trava presa

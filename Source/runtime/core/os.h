@@ -58,6 +58,9 @@ private:
 void start_thread(void (*fn)(void *), void *arg, uint32_t stack_bytes, int hw_thread, int priority, const char *name);
 // Xbox: muda a thread atual para outra hardware thread (0-5); no PC nao faz nada
 void move_current_thread(int hw_thread);
+// NSMB2-26: termina a thread do host atual ali mesmo (a pilha volta para o sistema). Os destrutores do C++ que estao
+// na pilha nao rodam: so para quando nada mais nela importa (thread do jogo que saiu, sem trava presa)
+void exit_current_thread();
 
 // roda fn(arg); no Xbox, com excecao: relatorio no log (crash_filter) e a thread fica parada
 void run_guarded(void (*fn)(void *), void *arg, const char *name);

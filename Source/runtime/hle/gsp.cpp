@@ -175,8 +175,12 @@ struct Gsp : Service {
         kernel::report_bursts(seconds);
         report_ipc(seconds);
         kernel::report_timers(seconds);
-        LOG("audio: %.0f amostras decodificadas/s", audio::decoded_samples / seconds);
+        LOG("audio: %.0f amostras decodificadas/s; %u quadros do DSP, %u sem o jogo ler o estado anterior; avisos de "
+            "troca de buffer: %u guardados para o quadro seguinte, %u desistidos (NSMB2-25)",
+            audio::decoded_samples / seconds, audio::frames_total, audio::frames_unread, audio::updates_kept,
+            audio::updates_dropped);
         audio::decoded_samples = 0;
+        audio::frames_total = audio::frames_unread = audio::updates_kept = audio::updates_dropped = 0;
         if (t.lists / seconds < 2) kernel::dump_threads();  // teste 08: o que cada thread do jogo espera quando para
         if (vblanks_merged) LOG("gsp: %u VBlanks juntados (fila do jogo atrasada)", vblanks_merged), vblanks_merged = 0;
         LOG("interrupcoes do GSP: %.0f/s na hora, %.0f/s na SVC seguinte (jogo rodando)", kernel::deferred_now / seconds,

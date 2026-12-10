@@ -358,7 +358,8 @@ void report_bursts(double seconds) {
         line += b;
         t->burst_sum = t->burst_max = 0, t->svc_n = 0;
     }
-    LOG("threads do jogo (codigo entre SVCs)%s", line.c_str());
+    LOG("threads do jogo (codigo entre SVCs)%s | %u sairam e %u reaproveitaram a TLS desde o inicio (NSMB2-26)",
+        line.c_str(), threads_exited, tls_threads_reused);
 }
 
 void dump_threads() {
@@ -380,6 +381,22 @@ void dump_threads() {
 
 // ---- threads ----
 
+// Teste 21 (NSMB2-26): a TLS de uma thread que saiu volta para a lista, como no kernel do 3DS (o jogo cria uma thread
+// a cada uma ou duas fases). Antes cada thread nova ganhava um lugar novo: ~1000 lugares ate o fim do espaco
+uint32_t tls_threads_reused = 0, threads_exited = 0;
+
+static uint32_t alloc_tls_slot() {
+    std::vector<uint8_t> &used = k().tls_used;
+    for (size_t i = 0; i < used.size(); i++)
+        if (!used[i]) {
+            used[i] = 1;
+            tls_threads_reused++;
+            return uint32_t(i);
+        }
+    used.push_back(1);
+    return uint32_t(used.size() - 1);
+}
+
 std::shared_ptr<Thread> create_thread(uint32_t entry, uint32_t arg, uint32_t stack_top, int32_t priority) {
     std::shared_ptr<Thread> t = std::make_shared<Thread>();
     t->id = k().next_thread_id++;
@@ -388,8 +405,11 @@ std::shared_ptr<Thread> create_thread(uint32_t entry, uint32_t arg, uint32_t sta
     t->ctx.r[0] = arg;
     t->ctx.r[13] = stack_top;
     t->ctx.r[15] = entry;
-    t->ctx.tls = mem::TLS_BASE + (t->id - 1) * 0x200;
+    uint32_t slot = alloc_tls_slot();
+    t->ctx.tls = mem::TLS_BASE + slot * 0x200;
+    if (uint64_t(t->ctx.tls) + 0x200 > mem::SPACE) fatal("TLS das threads do jogo cheia (%u lugares)", slot);
     if (!mem::is_committed(t->ctx.tls)) mem::commit(mem::page_down(t->ctx.tls), mem::PAGE);
+    memset(mem::ptr(t->ctx.tls), 0, 0x200);  // lugar reaproveitado comeca limpo (o kernel do 3DS tambem zera)
     t->state = T_READY;
     k().threads.push_back(t);
     if (entry) {
@@ -416,12 +436,16 @@ void exit_current_thread(os::Lock &lk) {
     }
     cur->held.clear();
     cur->wake_waiters();
+    // NSMB2-26: a TLS volta para a lista; a thread do host termina e devolve a pilha de 2 MB. Ate o teste 20 ela
+    // ficava dormindo para sempre: no console cada fase deixava uma thread presa, a memoria livre caia ~200 MB em
+    // uma hora e, perto da thread 60, CreateThread falhava e o jogo parava ("nao foi possivel criar a thread")
+    uint32_t slot = (cur->ctx.tls - mem::TLS_BASE) / 0x200;
+    if (slot < k().tls_used.size()) k().tls_used[slot] = 0;
+    threads_exited++;
     switch_to(pick_next());
-    for (;;) {
-        lk.unlock();
-        cur->wake.wait(0xFFFFFFFFu);
-        lk.lock();
-    }
+    lk.unlock();
+    diag::unregister_thread();
+    os::exit_current_thread();
 }
 
 // ---- processo ----

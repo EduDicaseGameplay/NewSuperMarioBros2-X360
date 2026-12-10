@@ -16,7 +16,7 @@
 #include "kernel/kernel.h"
 #include "video/internal.h"
 
-#define NSMB2_VERSION "nsmb2-x360 runtime 0.4.2 (2026-12-08, interrupcoes com o jogo parado, teste 19)"
+#define NSMB2_VERSION "nsmb2-x360 runtime 0.4.4 (2026-12-10, threads do jogo que saem liberam a memoria, teste 21)"
 
 namespace watchdog {
 void start();

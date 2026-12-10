@@ -10,6 +10,7 @@ struct Slot {
     const char *volatile where;
     volatile uint32_t arg;
     volatile uint32_t count;  // marcas feitas (mostra se a thread anda)
+    volatile LONG free;       // NSMB2-26: a thread saiu; o lugar pode ser usado por outra
 };
 Slot g_slots[64];
 volatile LONG g_count = 0;
@@ -33,14 +34,31 @@ void init() {
 
 void register_thread(const char *name) {
     if (g_tls == 0xFFFFFFFFu) return;
-    LONG i = InterlockedIncrement(&g_count) - 1;
+    // NSMB2-26: primeiro um lugar devolvido por uma thread que saiu (as threads do jogo nascem e morrem a cada fase)
+    LONG i = -1;
+    LONG n = g_count < 64 ? g_count : 64;
+    for (LONG j = 0; j < n && i < 0; j++)
+        if (InterlockedCompareExchange(&g_slots[j].free, 0, 1) == 1) i = j;
+    if (i < 0) i = InterlockedIncrement(&g_count) - 1;
     if (i >= 64) return;
     Slot &s = g_slots[i];
+    s.count = 0;
     _snprintf(s.name, sizeof(s.name), "%s", name ? name : "?");
     s.name[sizeof(s.name) - 1] = 0;
     s.owner = own_token();
     s.where = "inicio";
     TlsSetValue(g_tls, &s);
+}
+
+void unregister_thread() {
+    if (g_tls == 0xFFFFFFFFu) return;
+    Slot *s = (Slot *)TlsGetValue(g_tls);
+    if (!s) return;
+    TlsSetValue(g_tls, nullptr);
+    s->where = "(saiu)";
+    s->owner = NULL;
+    _snprintf(s->name, sizeof(s->name), "(livre)");
+    InterlockedExchange(&s->free, 1);
 }
 
 void set(const char *where, uint32_t arg) {
