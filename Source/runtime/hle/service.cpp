@@ -17,6 +17,7 @@ void register_fs();
 void register_system();
 void register_gsp();
 void register_dsp();
+void register_uds();  // Teste 22 (NSMB2-27): 2 jogadores
 
 namespace {
 struct IpcStat {
@@ -49,6 +50,7 @@ void register_all() {
     register_system();
     register_gsp();
     register_dsp();
+    register_uds();
 }
 }  // namespace
 
