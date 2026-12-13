@@ -393,6 +393,17 @@ uint32_t dispatch(os::Lock &lk, Ctx *c, uint32_t svc, uint32_t addr) {
         c->r[1] = uint32_t(t >> 32);
         return c->r[0];
     }
+    case 0x29: {  // GetHandleInfo(handle, tipo) -> r1:r2. Teste 23 (NSMB2-28): o nn::uds pede ao entrar numa sala
+        uint32_t type = c->r[2];
+        uint64_t value = 0;
+        if (type == 0) value = ticks();  // tempo de vida do processo, em ticks (o nosso comeca junto com o jogo)
+        static bool logged = false;
+        if (!logged) LOG("svc GetHandleInfo(handle %08x, tipo %u) = %llu", c->r[1], type, (unsigned long long)value);
+        logged = true;
+        c->r[1] = uint32_t(value);
+        c->r[2] = uint32_t(value >> 32);
+        return RESULT_OK;
+    }
     case 0x2A:
         LOG_SVC("GetSystemInfo tipo %u param %u", c->r[1], c->r[2]);
         c->r[1] = 0;

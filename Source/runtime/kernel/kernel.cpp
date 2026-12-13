@@ -465,7 +465,11 @@ void init(const GameImage &game) {
     mem::commit(mem::CONFIG_PAGE, 3 * mem::PAGE);
     mem::write32(mem::CONFIG_PAGE + 0x40, 0x04000000);  // APPMEMALLOC: 64 MiB
     mem::write32(mem::SHARED_PAGE + 0x04, 1);           // RUNNING_HW: produto
-    uint32_t seed = GetTickCount() * 2654435761u;
+    // MAC deste aparelho (2 jogadores, NSMB2-28): o tempo desde que ligou e o contador de alta resolucao, para dois
+    // aparelhos (ou dois jogos abertos juntos no mesmo PC) nao repetirem o mesmo
+    LARGE_INTEGER qpc;
+    QueryPerformanceCounter(&qpc);
+    uint32_t seed = (GetTickCount() ^ uint32_t(qpc.QuadPart) ^ uint32_t(qpc.QuadPart >> 32) * 40503u) * 2654435761u;
     for (int i = 0; i < 6; i++) mem::write8(mem::SHARED_PAGE + 0x60 + i, (seed >> (i * 5)) & 0xFF);
     mem::write8(mem::SHARED_PAGE + 0x60, (mem::read8(mem::SHARED_PAGE + 0x60) & 0xFC) | 0x02);
     // DATETIME_0: hora local em ms desde 1900 e o tick em que foi lida

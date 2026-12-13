@@ -554,6 +554,7 @@ struct Uds : Service {
                 kernel::schedule_periodic(POLL_NS, [self]() { self->poll(); });
             }
             if (!polling) LOG("uds: sem rede para 2 jogadores (ninguem por perto)");
+            net::air_set_active(true);
             // o estado inicial, sem sinalizar o evento: uma mudanca de estado depois do Initialize parece ao jogo a
             // conexao caindo ("conexao perdida" hospedando)
             status = NOT_CONNECTED, node_id = 0, reason = NO_REASON;
@@ -568,6 +569,7 @@ struct Uds : Service {
             clear_nodes(), network_info.clear(), host = zero_mac();
             status = NOT_CONNECTED, node_id = 0;
             binds.clear();
+            net::air_set_active(false);
             req.reply(1, 0);
             break;
         case 0x000B: {  // GetConnectionStatus -> 0x30 bytes (3dbrew: ConnectionStatus)

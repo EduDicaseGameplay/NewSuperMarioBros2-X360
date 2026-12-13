@@ -1,0 +1,11 @@
+# Online do NSMB2-X360 (modo "Dois Jogadores" entre dois Xbox 360)
+#
+# MESMA REDE (dois consoles na mesma casa): nao precisa mudar nada. Cada console procura o outro sozinho.
+#
+# PELA INTERNET: um dos dois abre a porta UDP 47340 no roteador, apontando para o IP do console dele
+# (a mesma do online do Strikers: quem ja abriu para ele nao precisa abrir outra).
+# O OUTRO tira o "#" da linha parceiro e poe o IP publico de quem abriu a porta.
+#
+#parceiro=42.60.21.225
+porta=47340
+online=1

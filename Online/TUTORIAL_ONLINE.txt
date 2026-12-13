@@ -1,0 +1,212 @@
+NEW SUPER MARIO BROS. 2 X360 - TUTORIAL DO ONLINE (2 jogadores, um em cada Xbox 360)
+=====================================================================================
+
+O modo "Dois Jogadores" do jogo funciona entre dois Xbox 360:
+  - na MESMA CASA (os dois consoles no mesmo roteador), sem configurar nada;
+  - PELA INTERNET (cada um na sua casa, ate em estados diferentes), com uma porta aberta no
+    roteador de um dos dois.
+
+Como funciona: cada console roda o seu proprio jogo, como dois 3DS lado a lado. O que vai pela
+rede sao so as mensagens que o 3DS mandaria pelo ar. O proprio jogo mantem os dois iguais.
+Ja jogamos pela internet de um estado para outro, ~20 minutos, sem nenhum erro de rede.
+
+Quem cria a sala e o MARIO. Quem entra na sala e o LUIGI.
+
+
+O QUE OS DOIS PRECISAM
+----------------------
+  1. A MESMA versao do port nos dois consoles (o mesmo pacote; a primeira linha do nsmb2.log
+     diz a versao, tem que ser igual nos dois). Versao minima: runtime 0.5.1.
+  2. O arquivo nsmb2_online.txt dentro da pasta NSMB2X360, junto do default.xex (ja vem no
+     pacote).
+  3. Console ligado na internet/rede por cabo ou Wi-Fi (por cabo e melhor).
+
+  Ao atualizar, copie a pasta nova por cima e guarde o seu save e o shadercache.
+
+
+==========================================================================================
+PARTE 1 - DOIS CONSOLES NA MESMA CASA
+==========================================================================================
+  Nao precisa mexer em nada. Use o nsmb2_online.txt como ele vem (com o # na frente de
+  "parceiro=").
+
+  1. Abram o jogo nos dois consoles.
+  2. Nos dois: menu principal > "Dois Jogadores".
+  3. Um escolhe MARIO (cria a sala). O outro escolhe LUIGI.
+  4. No Luigi aparece "Selecione o Mario com que deseja jogar": escolha a sala do Mario.
+  5. No Mario aparece que o Luigi chegou: aperte Comecar e escolha o arquivo de save.
+  6. Pronto, os dois entram juntos no mapa.
+
+  Cada console procura o outro sozinho na rede da casa.
+  Se nao achar: veja a PARTE 4 (dica de por o IP do console a mao).
+
+
+==========================================================================================
+PARTE 2 - PELA INTERNET (cada um na sua casa)
+==========================================================================================
+  Um dos dois vai ser o "HOST DA REDE": e quem ABRE A PORTA no roteador. O outro so CHAMA o
+  host pelo IP publico dele.
+
+  Atencao: HOST DA REDE nao tem nada a ver com quem e Mario ou Luigi. O host da rede pode ser o
+  Mario ou o Luigi, tanto faz. O que importa e: quem consegue abrir a porta e host da rede.
+
+  Se voce ja abriu a porta para o online do Super Mario Strikers X360, e a MESMA porta
+  (UDP 47340). Nao precisa abrir outra.
+
+
+  PASSO 1 (HOST) - DESCOBRIR O IP DO SEU CONSOLE NA SUA CASA
+  ----------------------------------------------------------
+    Jeito facil: abra o jogo, entre uma vez em "Dois Jogadores", saia e olhe o nsmb2.log
+    (na pasta NSMB2X360). Procure a linha:
+        online: IP deste aparelho 192.168.x.x
+    Esse 192.168.x.x (ou 10.x.x.x) e o IP do console DENTRO da sua casa.
+
+    Jeito pelo console: Configuracoes > Sistema > Configuracoes de Rede > escolha a rede (com
+    fio ou sem fio) > Configurar Rede. La aparece o endereco IP (o nome do menu pode mudar um
+    pouco conforme a dashboard).
+
+    Dica: para esse IP nao mudar depois, no roteador procure "Reserva de DHCP" / "IP fixo" /
+    "DHCP estatico" e fixe esse IP para o console. Se o IP do console mudar, a porta aberta
+    para de funcionar.
+
+
+  PASSO 2 (HOST) - ABRIR A PORTA NO ROTEADOR
+  ------------------------------------------
+    Entre na pagina do roteador pelo navegador do PC ou do celular (em geral 192.168.0.1 ou
+    192.168.1.1; o usuario e a senha costumam estar numa etiqueta embaixo do aparelho).
+
+    Procure a parte chamada "Redirecionamento de porta", "Port Forwarding", "Servidor
+    virtual", "Virtual Server" ou "NAT". Crie uma regra assim:
+
+        Protocolo .......... UDP   (ou "TCP/UDP" / "Ambos"; SO TCP NAO SERVE)
+        Porta externa ...... 47340
+        Porta interna ...... 47340
+        IP de destino ...... o IP do console do PASSO 1 (ex.: 192.168.1.20)
+
+    Salve. Alguns roteadores pedem para reiniciar.
+
+
+  PASSO 3 (HOST) - DESCOBRIR O SEU IP PUBLICO E PASSAR PARA O OUTRO
+  -----------------------------------------------------------------
+    No celular ou PC ligado NA MESMA INTERNET da casa (Wi-Fi da casa, nao o 4G), abra um site
+    como meuip.com.br. O numero que aparece e o seu IP PUBLICO (ex.: 42.60.21.225).
+    Passe esse numero para o outro jogador.
+
+    NAO e o 192.168.x.x do console. O 192.168.x.x so existe dentro da sua casa.
+
+    IMPORTANTE: antes, confira a PARTE 3 (operadora). Se a sua operadora usa CGNAT, a porta
+    aberta nao chega ate voce e nao adianta.
+
+
+  PASSO 4 (O OUTRO JOGADOR) - POR O IP DO HOST NO ARQUIVO
+  -------------------------------------------------------
+    Abra o NSMB2X360\nsmb2_online.txt (no PC, com o Bloco de Notas) e troque a linha
+        #parceiro=42.60.21.225
+    por
+        parceiro=42.60.21.225        (o IP publico que o host passou, SEM o #)
+    Deixe "porta=47340" e "online=1" como estao. Salve e copie para o console.
+
+    O host NAO mexe no arquivo dele (fica com o # na frente de parceiro).
+
+
+  PASSO 5 (OS DOIS) - JOGAR
+  -------------------------
+    1. Os dois abrem o jogo e entram em "Dois Jogadores".
+    2. Um escolhe MARIO, o outro LUIGI (combinem antes por mensagem).
+    3. O Luigi escolhe a sala do Mario; o Mario aperta Comecar e escolhe o save.
+    Leva alguns segundos para os consoles se acharem. Se a sala nao aparecer na hora para o
+    Luigi, espere uns segundos na tela de procura.
+
+
+==========================================================================================
+PARTE 3 - A OPERADORA DE INTERNET (LEIA SE VOCE QUER SER O HOST)
+==========================================================================================
+  Para ser host, a sua internet precisa ter IP PUBLICO DE VERDADE. Muitas operadoras (fibra
+  de provedor pequeno, internet de celular/4G/5G, internet via radio, algumas grandes) usam
+  CGNAT: varios clientes dividem o mesmo IP publico. Com CGNAT, abrir a porta no seu roteador
+  NAO adianta, porque o bloqueio esta na operadora, antes de chegar na sua casa.
+
+  COMO SABER SE VOCE TEM CGNAT
+  ----------------------------
+    1. Entre na pagina do roteador e procure o "IP WAN" / "IP da Internet" / "Endereco IP
+       externo" (na tela de Status).
+    2. Compare com o IP que aparece no meuip.com.br.
+
+    - Os dois IGUAIS ............ otimo: voce tem IP publico e pode ser host.
+    - Os dois DIFERENTES, e o da WAN comeca com 100.64 ate 100.127, 10., 172.16 ate 172.31
+      ou 192.168 ......... voce esta atras de CGNAT (ou de outro roteador, veja abaixo).
+
+  SE FOR CGNAT
+  ------------
+    Ligue (ou chame no chat) a operadora e peca:
+        "Quero um IP PUBLICO (IPv4 valido) na minha conexao. Estou atras de CGNAT e preciso
+         abrir porta para jogo online."
+    - Muitas liberam de graca so de pedir; algumas cobram uma taxa ou vendem como "IP fixo".
+    - Diga que e para JOGO (porta para console). Se o atendente nao entender, peca para
+      "tirar do CGNAT" ou "liberar IP valido/publico".
+    - IPv6 nao serve aqui: o online usa IPv4.
+
+    Se nao conseguir, sem problema: o OUTRO jogador vira o host da rede (desde que ELE tenha
+    IP publico), e voce faz a parte do PASSO 4 com o IP dele.
+    Se NENHUM dos dois tiver IP publico, pela internet nao conecta.
+
+  DOIS ROTEADORES (MODEM DA OPERADORA + ROTEADOR SEU)
+  ---------------------------------------------------
+    Se voce tem o aparelho da operadora e mais um roteador seu ligado nele, o IP WAN do seu
+    roteador vai ser 192.168.x.x (dado pelo modem). Ai tem duas portas para passar:
+      - jeito 1: peca a operadora (ou faca na pagina do modem) para por o modem em modo
+        BRIDGE, e so o seu roteador fica fazendo a conexao; abra a porta nele.
+      - jeito 2: abra a porta UDP 47340 nos DOIS: no modem apontando para o IP do seu
+        roteador, e no seu roteador apontando para o IP do console.
+    Tambem da para usar DMZ no modem apontando para o seu roteador.
+
+  O IP PUBLICO PODE MUDAR
+  -----------------------
+    Na maioria das casas o IP publico muda quando o modem reinicia ou de tempos em tempos.
+    Antes de jogar, o host confere no meuip.com.br e passa o numero de novo se mudou. O outro
+    atualiza a linha parceiro= no arquivo dele.
+
+
+==========================================================================================
+PARTE 4 - SE NAO CONECTAR
+==========================================================================================
+  Me mande o nsmb2.log DOS DOIS consoles (fica na pasta NSMB2X360), dizendo quem era o host
+  da rede, quem era Mario e quem era Luigi. As linhas que comecam com "online:" contam tudo.
+
+  O que olhar sozinho no log:
+  - "online: parceiro encontrado em ..." ......... os consoles se acharam.
+  - "procurando o parceiro ... enviados 200, recebidos 0" no jogador que CHAMA, e
+    "recebidos 0" no host ........................ os pacotes nao chegam ao host:
+      porta nao aberta, porta aberta so em TCP, IP do console errado na regra, CGNAT,
+      ou IP publico errado/desatualizado.
+  - "online: AVISO: ... nenhuma resposta" ......... o proprio log lista o que conferir.
+  - "online: sem ... nsmb2_online.txt" .......... o arquivo nao esta na pasta NSMB2X360.
+  - A primeira linha do log com versoes diferentes nos dois consoles: atualizem os dois.
+
+  Na mesma casa e nao se acham: no nsmb2_online.txt de UM dos consoles ponha
+  parceiro=192.168.x.x com o IP do OUTRO console (veja no log dele, PASSO 1). So na mesma casa
+  se usa o IP 192.168.x.x; pela internet e sempre o IP publico.
+
+
+==========================================================================================
+PARTE 5 - BOM SABER
+==========================================================================================
+  - PEQUENAS TRAVADINHAS SAO NORMAIS: o jogo segura os dois consoles juntos, entao quando um
+    deles demora um pouco (carregando um trecho da fase, ou um trecho pesado com dois
+    jogadores na tela), os dois esperam juntos. Nao e a internet: nos testes a rede ficou
+    sem nenhum erro. Por cabo e com ninguem baixando coisa pesada na casa fica melhor.
+  - SE ALGUEM SAIR (desligou, caiu a internet): depois de uns 5 a 10 segundos o console do outro
+    entende que ele saiu, como o 3DS quando o outro se afasta. Esse caso ainda nao foi testado a
+    fundo: se travar, me mandem o log.
+  - O jogo sozinho (1 jogador) continua igual. O arquivo nsmb2_online.txt so entra em acao
+    no menu "Dois Jogadores". Para desligar o online de vez, troque "online=1" por "online=0".
+  - So 2 jogadores, um em cada console. Dois controles no mesmo console nao funciona (o modo
+    "Dois Jogadores" do 3DS sempre foi um aparelho por jogador).
+
+  RESUMO RAPIDO
+  -------------
+    Mesma casa ..... nao mexe em nada. Mario cria, Luigi entra.
+    Internet ....... host da rede: porta UDP 47340 -> IP do console; passa o IP publico.
+                     o outro: parceiro=IP_PUBLICO_DO_HOST no nsmb2_online.txt.
+    Operadora ...... IP WAN do roteador igual ao do meuip.com.br? Se nao, peca IP publico
+                     (sair do CGNAT) ou o outro vira host.

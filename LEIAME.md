@@ -44,6 +44,13 @@ O resultado é a pasta `Builds\stage\NSMB2X360`. Copie para o console (por exemp
 
 O `PC\build_pc.ps1` compila uma versão de PC do mesmo runtime. Eu uso só para testes.
 
+## Online (2 jogadores)
+
+O modo "Dois Jogadores" do jogo funciona entre dois Xbox 360, na mesma rede ou pela internet. Coloque o
+`Online/nsmb2_online.txt` junto do `default.xex`. Mesma rede: não precisa configurar nada. Internet: um jogador abre a
+porta UDP 47340 para o console dele, e o outro põe o IP público dele na linha `parceiro=`. Tutorial:
+`Online/TUTORIAL_ONLINE.txt`.
+
 ## Controles
 
 - A, B, X, Y são os mesmos do 3DS. LB/RB = L/R. Analógico esquerdo = Circle Pad. D-pad. Start. Back = Select.
