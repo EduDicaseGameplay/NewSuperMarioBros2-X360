@@ -16,7 +16,7 @@
 #include "kernel/kernel.h"
 #include "video/internal.h"
 
-#define NSMB2_VERSION "nsmb2-x360 runtime 0.5.1 (2026-12-13, online na porta 47340 do Strikers, teste 23b)"
+#define NSMB2_VERSION "nsmb2-x360 runtime 0.5.2 (2026-12-16, limpeza de profundidade, interrupcao do MemoryFill e ordem do som: NSMB2-29 a 31)"
 
 namespace watchdog {
 void start();

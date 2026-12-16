@@ -402,6 +402,9 @@ struct Surface {
     bool in_target;      // o render target tem o conteudo atual (Xbox: some depois do Present)
     bool copy_stale;     // o render target e mais novo que a copia (Xbox: precisa de Resolve)
     bool ever;           // ja foi usado (para distinguir o primeiro uso da EDRAM perdida)
+    bool fill_pending;   // LM2-18: profundidade limpa pelo jogo (MemoryFill): o proximo uso limpa com fill_z/fill_stencil
+    float fill_z;
+    uint32_t fill_stencil;
     uint32_t checked;    // lote em que a memoria do jogo ja foi conferida (uma conferencia por lote)
     uint32_t vram_seen;  // Teste 13: carimbo da VRAM da ultima conferencia
     uint32_t skips;      // conferencias puladas (a cada 32 confere mesmo assim)
@@ -746,11 +749,18 @@ void prepare(Surface *s, Surface *keep = nullptr) {
     if (s->depth) {
         if (!s->in_target) {
             claim(s, keep);
-            // primeiro uso: limpa; EDRAM perdida depois do Present (Xbox): volta da copia (o stencil volta limpo)
-            dev->Clear(0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 1.0f, 0);
-            if (s->ever && s->copy && ps_depth) restore_depth(s);
+            // primeiro uso: limpa; EDRAM perdida depois do Present (Xbox): volta da copia (o stencil volta limpo).
+            // LM2-16: o Clear vale para o viewport; sem este, valia o do alvo anterior (menor = lixo da EDRAM no resto)
+            D3DVIEWPORT9 cvp = {0, 0, s->sw(), s->sh(), 0.0f, 1.0f};
+            dev->SetViewport(&cvp);
+            const bool filled = s->fill_pending;
+            dev->Clear(0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, filled ? s->fill_z : 1.0f,
+                filled ? DWORD(s->fill_stencil) : 0);
+            if (!filled && s->ever && s->copy && ps_depth) restore_depth(s);
+            s->fill_pending = false;
             s->ever = true;
             s->in_target = true;
+            s->copy_stale = true;  // LM2-18: a copia so fica em dia com o Resolve depois desta limpeza
         }
         return;
     }
@@ -1337,6 +1347,7 @@ void run_readback(uint32_t addr, uint32_t size) {
     }
 }
 
+uint32_t depth_fills = 0;  // LM2-18
 void run_fill(uint32_t start, uint32_t end, uint32_t value, uint32_t control) {
     (void)value, (void)control;
     for (size_t i = 0; i < surfaces.size(); i++) {
@@ -1345,23 +1356,21 @@ void run_fill(uint32_t start, uint32_t end, uint32_t value, uint32_t control) {
         // a memoria ja foi preenchida pela CPU: limpa o alvo com a cor do primeiro pixel e marca em acordo
         const uint8_t *g = phys(s->addr, s->bytes());
         if (!g) continue;
-        claim(s, nullptr);
-        bind(s->depth ? nullptr : s, s->depth ? s : nullptr);
         if (s->depth) {
-            // so com um render target ligado o Clear funciona: usa um alvo de cor qualquer do mesmo tamanho
-            Surface *any = nullptr;
-            for (size_t j = 0; j < surfaces.size() && !any; j++)
-                if (!surfaces[j]->depth && surfaces[j]->width == s->width && surfaces[j]->height == s->height) any = surfaces[j];
-            if (!any) continue;
-            bind(any, s);
-            D3DVIEWPORT9 vp = {0, 0, s->sw(), s->sh(), 0.0f, 1.0f};  // o Clear vale para o viewport
-            dev->SetViewport(&vp);
+            // LM2-18 (vindo do port do LM2): antes o Clear era feito aqui e marcava in_target sem copy_stale; o
+            // Resolve seguinte achava a copia em dia e, depois do Present, a profundidade VELHA voltava da copia (no
+            // LM2: areas pretas com a forma de objetos de outro quadro, piscando). Sem alvo de cor do mesmo tamanho a
+            // limpeza era pulada. Agora a limpeza fica para o proximo uso (prepare), com o valor que o jogo gravou.
             uint32_t z = s->format == 0 ? load16(g) : uint32_t(g[0] | (g[1] << 8) | (g[2] << 16));
-            float zf = float(z) / float(s->format == 0 ? 0xFFFF : 0xFFFFFF);
-            DWORD stencil = s->format == 3 ? g[3] : 0;
-            dev->Clear(0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, zf, stencil);
-            s->in_target = true;
+            s->fill_z = float(z) / float(s->format == 0 ? 0xFFFF : 0xFFFFFF);
+            s->fill_stencil = s->format == 3 ? g[3] : 0;
+            s->fill_pending = true;
+            s->in_target = false;
+            s->copy_stale = false;
+            depth_fills++;
         } else {
+            claim(s, nullptr);
+            bind(s, nullptr);
             Rgba c = fb_decode(s->format, g);
             D3DVIEWPORT9 vp = {0, 0, s->sw(), s->sh(), 0.0f, 1.0f};
             dev->SetViewport(&vp);
@@ -1658,6 +1667,8 @@ void report(double seconds) {
         part_textures / 1e6 / seconds, part_prepare / 1e6 / seconds, part_draw / 1e6 / seconds,
         part_resolve / 1e6 / seconds);
     part_textures = part_prepare = part_draw = part_resolve = 0;
+    if (depth_fills) LOG("gpu: %.0f limpezas/s de profundidade feitas no proximo uso (LM2-18)", depth_fills / seconds);
+    depth_fills = 0;
     MEMORYSTATUS ms;
     memset(&ms, 0, sizeof(ms));
     ms.dwLength = sizeof(ms);

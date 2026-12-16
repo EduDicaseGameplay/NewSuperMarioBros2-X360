@@ -460,6 +460,10 @@ uint32_t dispatch(os::Lock &lk, Ctx *c, uint32_t svc, uint32_t addr) {
 }  // namespace
 }  // namespace kernel
 
+namespace audio {
+void watch_config();  // audio/dsp_hle.cpp
+}
+
 namespace watchdog {
 extern volatile LONG svc_count;
 }
@@ -469,6 +473,7 @@ extern "C" void recomp_svc(Ctx *ctx, uint32_t imm, uint32_t addr) {
     diag::set("svc: esperando a trava do kernel", imm);
     os::Lock lk(kernel::k().lock);
     diag::set("svc", imm);
+    audio::watch_config();  // NSMB2-31: antes do DSP, que pode rodar no quiet_point
     if (kernel::quiet_pending) kernel::quiet_point();  // NSMB2-16: o jogo esta parado aqui
     kernel::Thread *t = kernel::current_thread();
     if (t && t->run_since) {

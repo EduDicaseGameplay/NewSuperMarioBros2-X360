@@ -567,18 +567,64 @@ const uint16_t MAX_KEEP_FRAMES = 32;  // ~160 ms: se o jogo nunca confirmar, o a
 }  // namespace
 
 uint32_t frames_total = 0, frames_unread = 0, updates_kept = 0, updates_dropped = 0;
+uint32_t configs_late = 0, configs_merged = 0;
 
-void forget_report() { g_rep_valid = false; }
+// NSMB2-31 (vindo do LM2-24): cada configuracao do jogo vale uma vez e na ordem em que foi publicada. No 3DS o DSP le
+// uma por quadro. Aqui, com o jogo atrasado (10 a 40% dos quadros nos logs do console), a thread de som publica duas ou
+// mais entre duas leituras. So a mais nova era lida; as ordens da outra ficavam marcadas na regiao e saiam DEPOIS,
+// misturadas com a seguinte: um "zerar voz" velho apagava som novo, um "desligar" velho calava uma voz nova. Agora cada
+// SVC do jogo (todas as threads dele paradas) confere se o contador de quadro mudou; se mudou, a configuracao e copiada
+// e a regiao fica limpa, como o DSP faz. tick_in aplica as copias em ordem. Com a fila cheia a configuracao fica na
+// regiao e e lida como antes
+namespace {
+const uint32_t SNAP_FROM = DSP_CONFIG, SNAP_TO = ADPCM_COEFFS + SOURCES * 32;
+const int MAX_SNAPS = 8;
+struct Snap { uint8_t bytes[SNAP_TO - SNAP_FROM]; };
+Snap g_snaps[MAX_SNAPS];
+int g_snap_count = 0;
+bool g_watching = false;    // o DSP ja leu o primeiro quadro
+uint16_t g_seen = 0;        // contador da ultima configuracao vista
+
+void apply_config(const Region &r) {
+    for (int i = 0; i < SOURCES; i++) voices[i].parse(r, SOURCE_CONFIG + i * SOURCE_CONFIG_SIZE, ADPCM_COEFFS + i * 32);
+    mixer->parse(r);
+}
+}  // namespace
+
+// com a trava do kernel e o jogo parado numa SVC
+void watch_config() {
+    if (!g_watching) return;
+    Region r(mem::ptr(region1_is_current() ? REGION1 : REGION0));
+    uint16_t now = r.u16(FRAME_COUNTER);
+    if (now == g_seen) return;
+    g_seen = now;
+    if (g_snap_count == MAX_SNAPS) {
+        configs_merged++;
+        return;
+    }
+    memcpy(g_snaps[g_snap_count++].bytes, r.at(SNAP_FROM), SNAP_TO - SNAP_FROM);
+    for (int i = 0; i < SOURCES; i++) {
+        r.put32le(SOURCE_CONFIG + i * SOURCE_CONFIG_SIZE + C_DIRTY, 0);
+        r.put16(SOURCE_CONFIG + i * SOURCE_CONFIG_SIZE + C_BUFFERS_DIRTY, 0);
+    }
+    r.put32le(DSP_CONFIG, 0);
+}
+
+void forget_report() { g_rep_valid = false, g_watching = false, g_snap_count = 0; }
 
 void tick_in() {
     ensure();
     g_one = region1_is_current();
     Region read(mem::ptr(g_one ? REGION1 : REGION0));
-    for (int i = 0; i < SOURCES; i++) voices[i].parse(read, SOURCE_CONFIG + i * SOURCE_CONFIG_SIZE, ADPCM_COEFFS + i * 32);
+    watch_config();
+    if (g_snap_count > 1) configs_late += g_snap_count - 1;
+    for (int i = 0; i < g_snap_count; i++) apply_config(Region(g_snaps[i].bytes - SNAP_FROM));
+    g_snap_count = 0;
+    apply_config(read);  // o que nao passou pela fila: o primeiro quadro, ou a fila cheia
+    if (!g_watching) g_watching = true, g_seen = read.u16(FRAME_COUNTER);
 
     // barramentos aux: com um aux ligado o jogo processa essa mixagem na CPU, lendo-a da regiao de escrita e
     // devolvendo-a pela regiao de leitura um quadro depois
-    mixer->parse(read);
     for (int a = 0; a < 2; a++) {
         if (!mixer->aux_enabled[a]) continue;
         uint32_t base = INTERMEDIATE + a * 4 * SAMPLES_PER_FRAME * 4;
@@ -646,7 +692,9 @@ void tick_out() {
             }
         }
     }
-    bool w_one = !g_one;
+    // NSMB2-31: o jogo pode ter publicado outra configuracao durante a mixagem; o estado vai para a regiao que ele le em
+    // seguida (a da configuracao mais velha)
+    bool w_one = !region1_is_current();
     Region write(mem::ptr(w_one ? REGION1 : REGION0));
     for (int i = 0; i < SOURCES; i++) voices[i].status(write, SOURCE_STATUS + i * SOURCE_STATUS_SIZE);
     g_rep_valid = true, g_rep_one = w_one, g_rep_counter = write.u16(FRAME_COUNTER);

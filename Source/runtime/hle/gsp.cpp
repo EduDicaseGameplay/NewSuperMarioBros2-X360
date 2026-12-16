@@ -176,9 +176,10 @@ struct Gsp : Service {
         report_ipc(seconds);
         kernel::report_timers(seconds);
         LOG("audio: %.0f amostras decodificadas/s; %u quadros do DSP, %u sem o jogo ler o estado anterior; avisos de "
-            "troca de buffer: %u guardados para o quadro seguinte, %u desistidos (NSMB2-25)",
+            "troca de buffer: %u guardados para o quadro seguinte, %u desistidos (NSMB2-25); desde o inicio: %u configuracoes atrasadas aplicadas na "
+            "ordem, %u vezes com a fila cheia (NSMB2-31)",
             audio::decoded_samples / seconds, audio::frames_total, audio::frames_unread, audio::updates_kept,
-            audio::updates_dropped);
+            audio::updates_dropped, audio::configs_late, audio::configs_merged);
         audio::decoded_samples = 0;
         audio::frames_total = audio::frames_unread = audio::updates_kept = audio::updates_dropped = 0;
         if (t.lists / seconds < 2) kernel::dump_threads();  // teste 08: o que cada thread do jogo espera quando para
@@ -377,8 +378,10 @@ struct Gsp : Service {
                 pica::gpu::memory_filled(c[1], c[3], c[2], c[7] & 0xFFFF);
                 pica::gpu::memory_filled(c[4], c[6], c[5], c[7] >> 16);
             }
+            // NSMB2-30: com os dois buffers o GSP real entrega so a PSC0 (3dbrew). A PSC1 a mais fazia o jogo
+            // reutilizar listas que a GPU ainda nao tinha lido
             if (c[1]) raise(PSC0);
-            if (c[4]) raise(PSC1);
+            else if (c[4]) raise(PSC1);
             break;
         case 0x03:  // DisplayTransfer
             pica::display_transfer(c[1], c[2], c[3], c[4], c[5]);
@@ -443,8 +446,10 @@ struct Gsp : Service {
                 pica::gpu::memory_filled(c[1], c[3], c[2], c[7] & 0xFFFF);
                 pica::gpu::memory_filled(c[4], c[6], c[5], c[7] >> 16);
             }
+            // NSMB2-30: com os dois buffers o GSP real entrega so a PSC0 (3dbrew). A PSC1 a mais fazia o jogo
+            // reutilizar listas que a GPU ainda nao tinha lido
             if (c[1]) raise(PSC0);
-            if (c[4]) raise(PSC1);
+            else if (c[4]) raise(PSC1);
             break;
         case 0x03:  // DisplayTransfer(entrada, saida, dimensoes de entrada, de saida, flags)
             pica::display_transfer(c[1], c[2], c[3], c[4], c[5]);

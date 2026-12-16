@@ -24,5 +24,7 @@ extern uint64_t decoded_samples;
 // NSMB2-25 (o relatorio zera): quadros, quadros em que o jogo nao tinha lido o estado anterior, avisos de troca de
 // buffer guardados para o estado seguinte e avisos que desistiram (o jogo nao leu em 32 quadros)
 extern uint32_t frames_total, frames_unread, updates_kept, updates_dropped;
+void watch_config();  // NSMB2-31: chamada em cada SVC do jogo, com a trava do kernel
+extern uint32_t configs_late, configs_merged;  // desde o inicio: aplicadas com atraso (na ordem); fila cheia
 
 }  // namespace audio
